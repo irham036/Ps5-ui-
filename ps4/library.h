@@ -8,7 +8,8 @@
 #define LIB_SORT "/user/data/ifps5_library.txt"
 
 struct Library {
-    int section = 0, zone = 1, cell = 0, top = 0, row = 0; // zone: 0 menu, 1 grid, 2 sort button, 3 sort list
+    int section = 0, zone = 1, cell = 0, top = 0, row = 0; // zone: 0 menu, 1 grid, 2 sort button, 3 sort list, 4 launch question
+    std::string ask, askName;                              // the title the question is about
     int sort[3] = {0, 0, 0};                               // per section: recent, A-Z, Z-A, size
     std::map<std::string, uint64_t> sizes;
 
@@ -69,6 +70,13 @@ struct Library {
             if (back) zone = 2;
             return "";
         }
+        if (zone == 4) { // row: 0 start, 1 cancel
+            if (left) row = 0;
+            if (right) row = 1;
+            if (!ok && !back) return "";
+            zone = 1;
+            return ok && row == 0 ? ask : "";
+        }
         if (back) return close = true, "";
         if (down & ORBIS_PAD_BUTTON_SQUARE) return zone = 3, row = sort[section], "";
         auto list = items(all, apps);
@@ -87,7 +95,7 @@ struct Library {
             if (right && cell + 1 < n) cell++;
             if (up) cell >= 6 ? cell -= 6 : zone = 2;
             if (dn && n && cell / 6 < (n - 1) / 6) cell = cell + 6 < n ? cell + 6 : n - 1;
-            if (ok && n) return list[cell]->id;
+            if (ok && n) zone = 4, row = 0, ask = list[cell]->id, askName = list[cell]->name;
         }
         if (cell / 6 < top) top = cell / 6;
         if (cell / 6 > top + 2) top = cell / 6 - 2;
@@ -124,6 +132,17 @@ struct Library {
             std::vector<std::string> rows;
             for (int i = 0; i < 4; i++) rows.push_back(sortName(i));
             panel(fb, f, rows, row, 1300, 165);
+        }
+        if (zone == 4) {
+            rrect(fb, 0, 0, W, H, 0, 0x000000, 150);
+            rrect(fb, 560, 370, 800, 320, 32, 0x10162a, 255);
+            centered(fb, f, 40, 960, 450, running.count(ask) ? tr("Return to it?", "Вернуться?") : tr("Start?", "Запустить?"), 0xffffff, 255);
+            centered(fb, f, 30, 960, 515, clip(askName, 40), 0xffffff, 190);
+            for (int i = 0; i < 2; i++) {
+                int x = 610 + i * 370;
+                rrect(fb, x, 570, 330, 76, 38, 0xffffff, row == i ? 255 : 50);
+                centered(fb, f, 32, x + 165, 620, i ? tr("Cancel", "Отмена") : tr("Yes", "Да"), row == i ? 0x10131c : 0xffffff, 255);
+            }
         }
     }
 };
