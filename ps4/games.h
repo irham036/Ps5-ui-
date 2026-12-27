@@ -1,6 +1,9 @@
 // Installed titles, their art, and PS-button daemon install
 #pragma once
 #include <dirent.h>
+#include <pthread.h>
+#include <atomic>
+#include <set>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,17 +21,24 @@
 #include "system.h"
 #include "ui.h"
 
-static std::string sfoGet(const std::string &path, const char *key) {
-    std::vector<char> buffer(65536, 0); // local: also called from the loading thread
-    char *b = buffer.data();
+// the whole param.sfo, so that several keys cost one read
+static std::vector<char> sfoRead(const std::string &path) { // local buffers: also called from threads
     std::string real = path; // the system keeps param.sfo under /system_data
     if (!real.compare(0, 14, "/user/appmeta/")) real.replace(0, 14, "/system_data/priv/appmeta/");
     FILE *f = fopen(real.c_str(), "rb");
     if (!f) f = fopen(path.c_str(), "rb");
-    if (!f) return "";
-    size_t n = fread(b, 1, buffer.size() - 1, f);
+    std::vector<char> b;
+    if (!f) return b;
+    char chunk[4096];
+    for (size_t n; b.size() < 65535 && (n = fread(chunk, 1, sizeof(chunk), f)) > 0;) b.insert(b.end(), chunk, chunk + n);
     fclose(f);
-    b[n] = 0;
+    b.push_back(0);
+    return b;
+}
+static std::string sfoValue(const std::vector<char> &buffer, const char *key) {
+    if (buffer.empty()) return "";
+    const char *b = buffer.data();
+    const size_t n = buffer.size() - 1;
     auto u32 = [&](size_t o) { uint32_t v = 0; if (o + 4 <= n) memcpy(&v, b + o, 4); return v; };
     uint32_t keys = u32(8), data = u32(12), count = u32(16);
     for (uint32_t i = 0; i < count && i < 64; i++) {
@@ -36,6 +46,18 @@ static std::string sfoGet(const std::string &path, const char *key) {
         if (k < n && v < n && !strcmp(b + k, key)) return b + v;
     }
     return "";
+}
+static std::string sfoGet(const std::string &path, const char *key) { return sfoValue(sfoRead(path), key); }
+// starts a thread that cleans up after itself; false when the system refuses
+static bool spawn(void *(*work)(void *), void *arg) {
+    pthread_t t;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 1 << 20);
+    const bool ok = pthread_create(&t, &attr, work, arg) == 0;
+    if (ok) pthread_detach(t);
+    pthread_attr_destroy(&attr);
+    return ok;
 }
 // nearest-neighbour load into a w*h XRGB buffer, NULL if missing
 static uint32_t *image(const std::string &path, int w, int h) {
@@ -52,41 +74,75 @@ static uint32_t *image(const std::string &path, int w, int h) {
     return out;
 }
 // apps: system app categories (gde, gda...) and homebrew ids; patched games say "gp"
-static bool isApp(const ui::Game &g) {
-    std::string cat = sfoGet(g.meta + "/param.sfo", "CATEGORY");
+static bool isApp(const std::string &id, const std::string &cat) {
     if (cat.size() == 3 && !cat.compare(0, 2, "gd")) return true;
     for (const char *p : {"CUSA", "SLUS", "SLES", "SCUS", "SCES", "SLPS", "SLPM", "SCPS", "NPUB", "NPEB"})
-        if (!g.id.compare(0, 4, p)) return false;
+        if (!id.compare(0, 4, p)) return false;
     return true;
+}
+// name from param.sfo in the system language if the title has one; "" if the file is not there yet
+static std::string titleName(const std::vector<char> &sfo) {
+    char key[16];
+    snprintf(key, sizeof(key), "TITLE_%02d", g_language);
+    std::string name = g_language >= 0 ? sfoValue(sfo, key) : "";
+    return name.empty() ? sfoValue(sfo, "TITLE") : name;
 }
 static void scan(std::vector<ui::Game> &list, const char *apps, const std::string &meta) {
     DIR *d = opendir(apps);
     if (!d) return;
     while (dirent *e = readdir(d)) {
-        std::string id = e->d_name, dir = meta + id;
+        std::string id = e->d_name;
         if (id.size() != 9 || id == APP_ID) continue;
-        char key[16];
-        snprintf(key, sizeof(key), "TITLE_%02d", g_language); // title in the system language, if the game has one
-        std::string name = g_language >= 0 ? sfoGet(dir + "/param.sfo", key) : "";
-        if (name.empty()) name = sfoGet(dir + "/param.sfo", "TITLE");
-        if (name.empty()) name = id;
-        list.push_back({id, name, dir, image(dir + "/icon0.png", 220, 220)});
+        list.push_back({id, "", meta + id, 0});
     }
     closedir(d);
 }
-static std::vector<ui::Game> loadGames() {
+struct ScanJob {
+    std::vector<ui::Game> *list;
+    std::vector<char> app; // one flag per title
+    std::atomic<size_t> next{0};
+    static void *work(void *arg) {
+        ScanJob *job = (ScanJob *)arg;
+        for (size_t i; (i = job->next++) < job->list->size();) {
+            ui::Game &g = (*job->list)[i];
+            const std::vector<char> sfo = sfoRead(g.meta + "/param.sfo");
+            g.name = titleName(sfo);
+            if (g.name.empty()) g.name = g.id;
+            g.icon = image(g.meta + "/icon0.png", 220, 220);
+            job->app[i] = isApp(g.id, sfoValue(sfo, "CATEGORY"));
+        }
+        return 0;
+    }
+};
+// everything installed; "isapp" receives the ids that are apps
+static std::vector<ui::Game> loadGames(std::set<std::string> &isapp) {
     std::vector<ui::Game> list;
     scan(list, "/user/app", "/user/appmeta/");
     scan(list, "/mnt/ext0/user/app", "/user/appmeta/external/");
+    ScanJob job;
+    job.list = &list, job.app.assign(list.size(), 0);
+    pthread_t t[3];
+    int threads = 0;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 1 << 20);
+    for (int i = 0; i < 3; i++)
+        if (!pthread_create(&t[threads], &attr, ScanJob::work, &job)) threads++;
+    pthread_attr_destroy(&attr);
+    ScanJob::work(&job); // this thread helps, and does everything if none could start
+    for (int i = 0; i < threads; i++) pthread_join(t[i], 0);
+    for (size_t i = 0; i < list.size(); i++)
+        if (job.app[i]) isapp.insert(list[i].id);
     std::sort(list.begin(), list.end(), [](const ui::Game &a, const ui::Game &b) { return a.name < b.name; });
     return list;
 }
 static bool copy(const std::string &from, const std::string &to) {
     int in = open(from.c_str(), O_RDONLY), out = in < 0 ? -1 : open(to.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0777);
-    static char b[65536];
+    std::vector<char> buffer(65536); // local: copies also run in threads
+    char *b = buffer.data();
     ssize_t n = -1;
     if (out >= 0)
-        while ((n = read(in, b, sizeof(b))) > 0)
+        while ((n = read(in, b, buffer.size())) > 0)
             if (write(out, b, n) != n) { n = -1; break; }
     if (in >= 0) close(in);
     if (out >= 0) close(out);

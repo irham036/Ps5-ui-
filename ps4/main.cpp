@@ -1,4 +1,6 @@
 #include <sstream>
+#include <xmmintrin.h>
+#include <emmintrin.h>
 #include <orbis/Sysmodule.h>
 #include <orbis/SystemService.h>
 #include <orbis/Pad.h>
@@ -10,6 +12,11 @@
 #include "sfx.h"
 #include "theme.h"
 #include "folders.h"
+#include "import.h"
+#include "newgames.h"
+#include "library.h"
+#define HOME_LIMIT "/user/data/ifps5_limit" // present: the home row is limited
+#define HOME_TILES 12                       // the library tile is not counted
 #include "patches.h"
 #include "hen.h"
 #include "clock.h"
@@ -38,9 +45,24 @@ static void step(const char *what) {
     fflush(f), fsync(fileno(f)), fclose(f);
 }
 
+// pinning sleeps, remounts and copies, so it runs beside the screen
+struct PinJob {
+    std::atomic<int> state{0}; // 0 idle, 1 working, 2 done
+    static void *work(void *arg) {
+        ensurePin();
+        ((PinJob *)arg)->state = 2;
+        return 0;
+    }
+    void start() {
+        if (state == 1) return;
+        state = 1;
+        if (!spawn(work, this)) work(this);
+    }
+};
+
 // menu actions
 enum Act { CANCEL, CLOSE_APP, INFO, RENAME, DELETE, DELETE_YES, NEW_FOLDER, PICK, RENAME_FOLDER, DELETE_FOLDER, DELETE_FOLDER_YES,
-           TAKE_OUT, FAVORITE, UNFAVORITE, PATCHES, REDIRECT, PS4_SETTINGS, REST, OFF, RESTART, OFF_YES, RESTART_YES, SOUND, THEMES, AUTOSTART };
+           TAKE_OUT, FAVORITE, UNFAVORITE, PATCHES, REDIRECT, PS4_SETTINGS, REST, OFF, RESTART, OFF_YES, RESTART_YES, SOUND, THEMES, AUTOSTART, IMPORT_FOLDERS, APP_SETTINGS, LIMIT };
 typedef std::vector<std::pair<std::string, Act>> Menu;
 
 static bool isFolder(const std::string &id) { return !id.compare(0, 2, "F:"); }
@@ -73,6 +95,7 @@ int main() {
     Favorites favorites;     // shown on the arc (focus 12)
     std::vector<int> counts;          // per tile: -1, or the number of items in a folder
     int tab = 0, opened = -1;         // index of the open folder
+    bool limited = false;             // the home row shows HOME_TILES at most
     sceCommonDialogInitialize();
     art::load("/app0/assets/trophies/"); // before the jailbreak changes what /app0 means
     sfx::start("/app0/assets/sounds/");
@@ -86,13 +109,13 @@ int main() {
     uint64_t checked = 0;
     if (root) lncReady();
     if (root) {
-        all = loadGames();
+        all = loadGames(apps);
         folders = loadFolders();
+        limited = access(HOME_LIMIT, F_OK) == 0;
         favorites = loadFavorites();
         applyNames(all);
+        noteNew(all, externalPresent());
         sortRecent(all);
-        for (auto &g : all)
-            if (isApp(g)) apps.insert(g.id);
     }
     const char *hen = activeHen();
     ui::logo = henLogo(hen);
@@ -126,7 +149,15 @@ int main() {
     std::string shownId;
     int fade = 0;
     int scroll = 0;
-    Details details;
+    const Details noDetails;
+    std::string detailsId;   // the title on the information or trophy page
+    std::string cardId;      // whose card texts are in card1 and card2
+    std::string card1, card2;
+    int percent = -1;
+    static PinJob pin;
+    static InstallScan installs;
+    static ThemeJob themeJob;
+    uint64_t touched = 0;    // last time a button was held
     int focus = 0, item = -1; // item >= 0: menu is open
     Menu rows;
     bool powerMenu = false;
@@ -135,7 +166,7 @@ int main() {
     std::set<std::string> chosen;
     int pickFolder = -1, pickRow = 0, pickTop = 0;
     if (root) step("games loaded; PS button next");
-    if (root) ensurePin(); // on by default; the daemon does not survive a reboot
+    if (root) pin.start(); // on by default; the daemon does not survive a reboot
     if (root) step("PS button done");
     redirect = root && access(FLAG, F_OK) == 0;
     bool autostart = root && access(AUTOSTART_OFF, F_OK) != 0; // open Orbita when the HEN has loaded
@@ -160,7 +191,7 @@ int main() {
     int alive = 0; // marks written so far
     time_t clockSeen = ::time(0), pinAt = 0; // to notice rest mode
     unlink(GO_HOME);                         // left over from before
-    static uint32_t fb[ui::W * ui::H];
+    alignas(16) static uint32_t fb[ui::W * ui::H];
     static uint32_t base[ui::W * ui::H];
     static Wallpaper wall;
     std::string loaded; // id of the wallpaper on screen
@@ -169,26 +200,47 @@ int main() {
     ui::compose(base, 0);
     int sel = 0, frame = 0, dirty = 2;
     float pos = 0, speed = 0;
+    static Library lib;
     std::vector<uint32_t *> folderIcons;
     // rebuild the row of tiles, keeping "keep" selected when it is still there
     auto rebuild = [&](const std::string &keep) {
+        lib.changed(), cardId.clear();
         for (auto *p : folderIcons) free(p);
         folderIcons.clear(), games.clear(), counts.clear();
         std::set<std::string> installed;
         for (auto &g : all) installed.insert(g.id);
-        if (opened < 0) // folders come first, on both tabs
-            for (int i = 0; i < (int)folders.size(); i++) {
-                int n = 0;
-                for (auto &id : folders[i].ids) n += installed.count(id);
-                folderIcons.push_back(folderIcon(folders[i], all));
-                games.push_back({"F:" + std::to_string(i), folders[i].name, "", folderIcons.back()});
-                counts.push_back(n);
+        std::vector<bool> placed(folders.size(), false);
+        auto addFolder = [&](int i) {
+            int n = 0;
+            for (auto &id : folders[i].ids) n += installed.count(id);
+            folderIcons.push_back(folderIcon(folders[i], all));
+            games.push_back({"F:" + std::to_string(i), folders[i].name, "", folderIcons.back()});
+            counts.push_back(n);
+            placed[i] = true;
+        };
+        for (auto &g : all) { // "all" is newest first: a folder stands where its newest item would
+            if (opened >= 0) {
+                if (folders[opened].ids.count(g.id)) games.push_back(g), counts.push_back(-1);
+                continue;
             }
-        for (auto &g : all) {
-            bool show = opened >= 0 ? folders[opened].ids.count(g.id) != 0
-                                    : (apps.count(g.id) != 0) == (tab == 1) && folderOf(folders, g.id) < 0;
-            if (show) games.push_back(g), counts.push_back(-1);
+            int in = folderOf(folders, g.id);
+            if (in >= 0) {
+                if (!placed[in]) addFolder(in); // on both tabs
+            } else if ((apps.count(g.id) != 0) == (tab == 1)) games.push_back(g), counts.push_back(-1);
         }
+        if (opened < 0) // empty folders go to the end
+            for (int i = 0; i < (int)folders.size(); i++)
+                if (!placed[i]) addFolder(i);
+        if (opened < 0 && limited) { // every folder stays, the newest titles fill the rest
+            int room = HOME_TILES;
+            for (int c : counts) room -= c >= 0;
+            int kept = 0;
+            for (int i = 0; i < (int)games.size(); i++)
+                if (counts[i] >= 0 || room-- > 0) games[kept] = games[i], counts[kept] = counts[i], kept++;
+            games.resize(kept), counts.resize(kept);
+        }
+        if (opened < 0) // the library is always last
+            games.push_back({LIB_ID, tr("Library", "Библиотека"), "", libraryIcon()}), counts.push_back(all.size());
         sel = 0;
         for (int i = 0; i < (int)games.size(); i++)
             if (games[i].id == keep) sel = i;
@@ -251,19 +303,24 @@ int main() {
         if (dt > 0.05f) dt = 0.05f;
         if (readClock(ui::clockTime, ui::clockDate)) dirty = 2;
         time_t seconds = ::time(0);
-        if (seconds - clockSeen > 5) pinAt = seconds + 8, pads.reset(); // just woke up: give the daemon time to recover
+        if (seconds - clockSeen > 5) { // just woke up or came back from a game
+            pinAt = seconds + 8, pads.reset(); // give the daemon time to recover
+            trophyGen++, cache.clear(), cardId.clear(), dirty = 2;
+        }
         clockSeen = seconds;
         if (pinAt && seconds >= pinAt) {
             pinAt = 0;
-            if (root) ensurePin(), redirect = access(FLAG, F_OK) == 0, clockSeen = ::time(0), dirty = 2;
+            if (root) pin.start();
+        }
+        if (pin.state == 2) {
+            pin.state = 0, redirect = access(FLAG, F_OK) == 0, dirty = 2;
         }
         if (root && access(GO_HOME, F_OK) == 0) { // PS pressed here: back to the first title
             unlink(GO_HOME);
+            if (page == 5) gallery.close();
             page = 0, item = -1, picking = patching = false, status = "";
             if (opened >= 0) opened = -1, rebuild("");
-            focus = 0, sel = 0, dirty = 2;
-            for (int i = 0; i < (int)games.size(); i++)
-                if (counts[i] < 0) { sel = i; break; } // folders stand before the titles
+            focus = 0, sel = 0, dirty = 2; // the newest tile, folder or not
         }
         if (root) playFront(); // the daemon does not count play time meanwhile
         pads.refresh(user); // a second controller can sign in at any moment
@@ -278,16 +335,17 @@ int main() {
                 d.buttons |= sy < 0 ? ORBIS_PAD_BUTTON_UP : ORBIS_PAD_BUTTON_DOWN;
             if ((bool)d.connected != connected) connected = d.connected, dirty = 2;
             unsigned down = d.buttons & ~prev;
+            if (d.buttons) touched = time;
             prev = d.buttons;
             // holding left/right keeps scrolling until the end of the row
             static uint64_t repeat = 0;
             unsigned arrows = picking || patching || page ? ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN : ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT;
-            if (page == 5) arrows = ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT;
+            if (page == 5 || page == 6) arrows = ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT;
             unsigned held = d.buttons & arrows;
             if (down & held) repeat = sceKernelGetProcessTime() + 350000;
             else if (held && sceKernelGetProcessTime() >= repeat) down |= held, repeat = sceKernelGetProcessTime() + 100000;
             const unsigned pressed = down;
-            auto where = [&] { return std::vector<int>{focus, sel, favSel, tab, scroll, pickRow, patchRow, libRow, gallery.row}; };
+            auto where = [&] { return std::vector<int>{focus, sel, favSel, tab, scroll, pickRow, patchRow, libRow, gallery.row, lib.cell, lib.section, lib.zone, lib.row}; };
             const std::vector<int> wasAt = where();
             const int wasItem = item, wasFocus = focus, wasFolder = opened;
             const int wasScreen = picking || patching ? 1 : page == 4 ? 2 : page ? 1 : 0; // depth
@@ -336,15 +394,19 @@ int main() {
                 if (down & ORBIS_PAD_BUTTON_UP) gallery.move(-4);
                 if (down & ORBIS_PAD_BUTTON_DOWN) gallery.move(4);
                 if (at != gallery.row) dirty = 2;
-                if (down & ORBIS_PAD_BUTTON_CROSS) {
-                    while (wall.state == 1) sceKernelUsleep(5000); // it may be reading the old theme
-                    if (setTheme(gallery.files[gallery.row])) {
-                        page = 0, focus = 0, wall.state = 0, loaded = "";
-                        ui::compose(base, 0);
-                    } else notify(tr("This picture cannot be opened", "Не удалось открыть картинку"));
+                if ((down & ORBIS_PAD_BUTTON_CROSS) && themeJob.state == 0) {
+                    themeJob.start(gallery.files[gallery.row]);
                     dirty = 2;
                 }
-                if (down & ORBIS_PAD_BUTTON_CIRCLE) page = 0, dirty = 2;
+                if (down & ORBIS_PAD_BUTTON_CIRCLE) page = 0, gallery.close(), dirty = 2;
+                down = 0;
+            }
+            if (page == 6) { // library
+                bool close = false;
+                std::string id = down ? lib.input(down, all, apps, close) : "";
+                if (close) page = 0;
+                if (!id.empty()) status = "", start(id), lib.cell = lib.top = 0;
+                if (down) dirty = 2;
                 down = 0;
             }
             if (page == 3) { // every game with trophies
@@ -366,7 +428,8 @@ int main() {
                 down = 0;
             }
             if (page) { // information or trophies of one game
-                int count = page == 4 ? libDetails.trophies.size() : page == 2 ? details.trophies.size() : 0;
+                int count = page == 4 ? libDetails.trophies.size()
+                            : page == 2 && cache.count(detailsId) ? cache[detailsId].trophies.size() : 0;
                 if ((down & ORBIS_PAD_BUTTON_UP) && scroll > 0) scroll--, dirty = 2;
                 if ((down & ORBIS_PAD_BUTTON_DOWN) && scroll + 6 < count) scroll++, dirty = 2;
                 if (down & ORBIS_PAD_BUTTON_CIRCLE) page = page == 4 ? 3 : 0, dirty = 2;
@@ -399,6 +462,33 @@ int main() {
                     else if (pick == RESTART_YES) power(POWER_RESTART);
                     else if (pick == PS4_SETTINGS) openSettings(user);
                     else if (pick == THEMES) gallery.open(), page = 5;
+                    else if (pick == APP_SETTINGS || pick == LIMIT) {
+                        if (pick == LIMIT) {
+                            if (limited) unlink(HOME_LIMIT);
+                            else writeText(HOME_LIMIT, "on\n");
+                            limited = access(HOME_LIMIT, F_OK) == 0;
+                            rebuild(games.empty() ? "" : std::string(games[sel].id));
+                        }
+                        rows = {{limited ? tr("Limit home screen to 12: On", "Ограничить до 12 на главном: вкл")
+                                         : tr("Limit home screen to 12: Off", "Ограничить до 12 на главном: выкл"), LIMIT},
+                                {tr("Close", "Закрыть"), CANCEL}};
+                        item = 0;
+                    }
+                    else if (pick == IMPORT_FOLDERS) {
+                        std::set<std::string> installed;
+                        for (auto &g : all) installed.insert(g.id);
+                        std::vector<Folder> ps4;
+                        if (!readPs4Folders(user, installed, ps4))
+                            status = tr("Could not read the PS4 folders", "Не удалось прочитать папки PS4");
+                        else if (ps4.empty())
+                            status = tr("No PS4 folders with installed titles", "Нет папок PS4 с установленными играми");
+                        else {
+                            int n = mergeFolders(folders, ps4);
+                            opened = -1, focus = 0, rebuild("");
+                            status = std::string(tr("Folders imported: ", "Перенесено папок: ")) + std::to_string(n);
+                            save(); // replaces the message if writing fails
+                        }
+                    }
                     else if (pick == SOUND) {
                         sfx::setEnabled(!sfx::enabled);
                         rows[1].first = sfx::enabled ? tr("Sounds: On", "Звуки: вкл") : tr("Sounds: Off", "Звуки: выкл");
@@ -414,6 +504,8 @@ int main() {
                                                   : tr("Open after boot: Off", "Открывать после загрузки: выкл");
                         item = 2;
                     }
+                    else if (pick == REDIRECT && pin.state == 1)
+                        status = tr("Please wait a moment", "Подождите немного");
                     else if (pick == REDIRECT) {
                         bool wanted = !redirect;
                         const char *result = setRedirect(wanted);
@@ -425,6 +517,7 @@ int main() {
                     } else if (pick == NEW_FOLDER) {
                         std::string name = cleanName(keyboard(pads.active, tr("Folder name", "Название папки"), present));
                         prev = ~0u; // ignore buttons still held from the keyboard
+                        clockSeen = ::time(0); // typing is not rest mode
                         if (!name.empty()) {
                             folders.push_back({name, {}});
                             save();
@@ -452,7 +545,7 @@ int main() {
                     } else if (pick == PICK) startPicker(opened >= 0 ? opened : dir);
                     else if (pick == RENAME_FOLDER && dir >= 0) {
                         std::string name = cleanName(keyboard(pads.active, tr("Folder name", "Название папки"), present));
-                        prev = ~0u;
+                        prev = ~0u, clockSeen = ::time(0);
                         if (!name.empty()) folders[dir].name = name, save(), rebuild(target);
                     } else if (pick == DELETE_FOLDER && dir >= 0) {
                         rows = {{tr("No, keep it", "Нет, оставить"), CANCEL},
@@ -465,7 +558,7 @@ int main() {
                         status = tr("Folder deleted, its contents are back on the home screen",
                                     "Папка удалена, её содержимое вернулось на главный экран");
                     } else if (pick == CLOSE_APP) closeApp(target), checked = 0, scanning = false;
-                    else if (t >= 0 && pick == INFO) details = loadDetails(games[t], user), page = 1, scroll = 0;
+                    else if (t >= 0 && pick == INFO) detailsId = games[t].id, page = 1, scroll = 0;
                     else if (pick == TAKE_OUT && opened >= 0) folders[opened].ids.erase(target), save(), rebuild("");
                     else if (t >= 0 && pick == RENAME) {
                         std::string name = cleanName(keyboard(pads.active, tr("New name", "Новое название"), present));
@@ -476,7 +569,7 @@ int main() {
                                 if (g.id == target) g.name = name;
                             rebuild(target);
                         }
-                        prev = ~0u;
+                        prev = ~0u, clockSeen = ::time(0);
                     } else if (t >= 0 && pick == DELETE) {
                         rows = {{tr("No, keep it", "Нет, оставить"), CANCEL},
                                 {tr("Yes, delete ", "Да, удалить ") + ui::clip(games[t].name, 32), DELETE_YES}};
@@ -582,6 +675,8 @@ int main() {
                         {autostart ? tr("Open after boot: On", "Открывать после загрузки: вкл")
                           : tr("Open after boot: Off", "Открывать после загрузки: выкл"), AUTOSTART},
                         {tr("Theme", "Тема"), THEMES},
+                        {tr("App settings", "Настройки приложений"), APP_SETTINGS},
+                        {tr("Import PS4 folders", "Перенести папки с PS4"), IMPORT_FOLDERS},
                         {tr("PS4 settings", "Настройки PS4"), PS4_SETTINGS},
                         {std::string(tr("Orbita ", "Орбита ")) + APP_VERSION + (updateInfo.empty() ? "" : ": " + updateInfo), CANCEL},
                         {tr("Close", "Закрыть"), CANCEL}},
@@ -591,11 +686,11 @@ int main() {
                         {tr("Restart", "Перезагрузить"), RESTART}, {tr("Cancel", "Отмена"), CANCEL}},
                 item = 3, powerMenu = true, dirty = 2;
             else if (cross && (focus == 9 || focus == 10) && !games.empty() && counts[sel] < 0)
-                details = loadDetails(games[sel], user), page = focus == 9 ? 1 : 2, scroll = 0, dirty = 2;
+                detailsId = games[sel].id, page = focus == 9 ? 1 : 2, scroll = 0, dirty = 2;
             else if ((down & ORBIS_PAD_BUTTON_OPTIONS) || (cross && focus == 1 && !games.empty())) {
                 rows.clear(), item = 0, dirty = 2, powerMenu = false;
                 menuAtDots = cross && focus == 1;
-                target = games.empty() ? "" : games[sel].id;
+                target = games.empty() || games[sel].id == LIB_ID ? "" : games[sel].id;
                 auto add = [&](const char *label, Act a) { rows.push_back({label, a}); };
                 if (!target.empty() && !isFolder(target) && !apps.count(target))
                     add("\xe2\x98\x85 GoldHEN Patch Menu \xe2\x98\x85", PATCHES); // games only
@@ -622,6 +717,8 @@ int main() {
                     if (!target.empty()) add(tr("Delete", "Удалить"), DELETE);
                 }
                 add(tr("Cancel", "Отмена"), CANCEL);
+            } else if (cross && (focus == 0 || focus == 8) && !games.empty() && counts[sel] >= 0 && games[sel].id == LIB_ID) {
+                lib.open(tab), page = 6, status = "", dirty = 2;
             } else if (cross && (focus == 0 || focus == 8) && !games.empty() && counts[sel] >= 0) { // open a folder
                 opened = atoi(games[sel].id.c_str() + 2), focus = 0, status = "";
                 ui::compose(base, 0);
@@ -656,10 +753,23 @@ int main() {
         }
         bool resting = pos == sel && time - moved > 180000; // heavy work waits until scrolling stops
         if (wall.state == 2) {
+            wall.store();
             if (!games.empty() && wall.id == games[sel].id) memcpy(base, wall.out, sizeof(base)), loaded = wall.id, dirty = 2;
             wall.state = 0;
         }
-        if (wall.state == 0 && resting && !games.empty() && loaded != games[sel].id) wall.request(games[sel]);
+        if (themeJob.state == 2 && wall.state == 0) { // nothing is reading the old theme now
+            if (themeJob.apply()) {
+                if (page == 5) page = 0, focus = 0, gallery.close();
+                loaded = "", wall.forget();
+                ui::compose(base, 0);
+            } else notify(tr("This picture cannot be opened", "Не удалось открыть картинку"));
+            dirty = 2;
+        }
+        if (resting && themeJob.state == 0 && !games.empty() && loaded != games[sel].id) {
+            if (const uint32_t *kept = wall.find(games[sel].id))
+                memcpy(base, kept, sizeof(base)), loaded = games[sel].id, dirty = 2;
+            else if (wall.state == 0) wall.request(games[sel]);
+        }
         if (root && resting && !scanning && time - checked > 1500000) { // which apps are open?
             open = systemApps(), found.clear(), checking = 0, scanning = true;
             for (auto &s : open) found.insert(s.first);
@@ -684,7 +794,34 @@ int main() {
                     if (games.empty() || games[sel].id != started) rebuild(keep);
                 }
                 running = found, dirty = 2;
-                cache.clear(), shownId = ""; // trophies may have changed
+                trophyGen++, cache.clear(), cardId.clear(), shownId = ""; // trophies may have changed
+            }
+        }
+        static uint64_t looked = 0; // anything installed since the last look?
+        // less often when nobody is at the controller
+        const uint64_t every = time - touched > 60000000 ? 30000000 : 5000000;
+        if (root && resting && installs.state == 0 && time - looked > every) {
+            looked = time;
+            installs.start(all);
+        }
+        if (installs.state == 2 && resting && item < 0 && !picking && !patching && !page) {
+            installs.state = 0;
+            std::vector<ui::Game> fresh;
+            std::set<std::string> have;
+            for (auto &g : all) have.insert(g.id);
+            for (auto &g : installs.out)
+                if (!have.count(g.id)) fresh.push_back(g);
+                else free(g.icon);
+            if (!fresh.empty()) {
+                const std::string keep = games.empty() ? "" : games[sel].id;
+                applyNames(fresh);
+                for (auto &g : fresh) {
+                    if (installs.apps.count(g.id)) apps.insert(g.id);
+                    all.push_back(g);
+                }
+                noteNew(all, externalPresent());
+                sortRecent(all);
+                rebuild(keep), scanning = false, checked = 0;
             }
         }
         if (!games.empty()) { // hide the lower block while scrolling, then fade it in
@@ -692,8 +829,9 @@ int main() {
             if (id != shownId || pos != sel) {
                 if (fade) dirty = 2;
                 fade = 0, shownId = id;
-            } else if (fade < 255) {
-                fade = fade + 24 > 255 ? 255 : fade + 24, dirty = 2;
+            } else if (fade < 255) { // by time, like the rest of the animation
+                const int step = (int)(dt * 1440) > 0 ? (int)(dt * 1440) : 1;
+                fade = fade + step > 255 ? 255 : fade + step, dirty = 2;
             }
         }
         if (root && UPDATE_REPO[0] && update.state == 0 && time >= updateAt) {
@@ -736,41 +874,53 @@ int main() {
             dirty = 2;
         }
         if (loader.state == 2) {
-            cache[loader.game.id] = loader.out, loader.state = 0, dirty = 2;
+            if (loader.gen == trophyGen) cache[loader.game.id] = loader.out, cardId.clear();
+            loader.state = 0, dirty = 2;
+        }
+        if (loader.state == 0 && (page == 1 || page == 2) && !cache.count(detailsId)) { // the open page first
+            for (auto &g : all)
+                if (g.id == detailsId) { loader.request(g, user); break; }
         }
         if (loader.state == 0 && resting && !games.empty() && counts[sel] < 0 && !cache.count(games[sel].id))
             loader.request(games[sel], user);
         if (page == 5 && gallery.pump()) dirty = 2;
         if (!dirty) { sceKernelUsleep(16000); continue; }
         dirty--;
-        std::string card1, card2;
-        int percent = -1;
-        if (!games.empty() && cache.count(games[sel].id)) cardText(cache[games[sel].id], card1, card2, percent);
+        if (games.empty() || !cache.count(games[sel].id)) card1.clear(), card2.clear(), percent = -1, cardId.clear();
+        else if (cardId != games[sel].id) // only when the title or its data changes
+            cardId = games[sel].id, cardText(cache[cardId], card1, card2, percent);
+        // play time comes from a file: read once a second at most
+        long long playSeconds = 0;
+        const bool title = !games.empty() && counts[sel] < 0;
+        if (title) {
+            static std::string playedId;
+            static long long value = 0;
+            static time_t playedAt = 0;
+            if (playedId != games[sel].id || ::time(0) != playedAt)
+                playedId = games[sel].id, playedAt = ::time(0), value = readNumber(playPath(playedId).c_str());
+            playSeconds = value;
+        }
         if (picking)
             drawPicker(fb, face, base, folders[pickFolder].name, all, apps, folders, pickFolder, chosen, pickRow, pickTop);
         else if (patching) drawPatches(fb, face, base, patchGame, patchVersion, patches, patchRow, patchError);
         else if (page == 5) drawGallery(fb, face, base, gallery);
+        else if (page == 6) lib.draw(fb, face, base, all, apps, running, status);
         else if (page == 3) drawLibrary(fb, face, base, totals, all, libRow, libTop);
         else if (page == 4) drawDetails(fb, face, base, libGame, libDetails, scroll, 2);
-        else if (page) drawDetails(fb, face, base, games[sel], details, scroll, page);
+        else if (page && !games.empty())
+            drawDetails(fb, face, base, games[sel], cache.count(detailsId) ? cache[detailsId] : noDetails, scroll, page,
+                        !cache.count(detailsId));
         else {
             std::string played; // for the pill on the home screen; games only
-            if (!games.empty() && counts[sel] < 0 && !apps.count(games[sel].id)) {
-                static std::string playedId;
-                static long long seconds = 0;
-                static time_t playedAt = 0;
-                if (playedId != games[sel].id || ::time(0) != playedAt) // the file is read once a second at most
-                    playedId = games[sel].id, playedAt = ::time(0), seconds = readNumber(playPath(playedId).c_str());
-                played = seconds >= 3600 ? std::to_string(seconds / 3600) + tr("h", " ч")
-                                         : std::to_string(seconds / 60) + tr("m", " мин");
-            }
+            if (title && !apps.count(games[sel].id))
+                played = playSeconds >= 3600 ? std::to_string(playSeconds / 3600) + tr("h", " ч")
+                                             : std::to_string(playSeconds / 60) + tr("m", " мин");
             ui::draw(fb, face, games, counts, opened >= 0 ? folders[opened].name : "", sel, pos, base, status, focus, tab,
                      running, hen, fade, card1, card2, percent, dash > favUp ? dash : favUp, played);
             if (dash > 0) {
-                const bool title = !games.empty() && counts[sel] < 0;
                 drawDash(fb, face, totals, totalsReady, padCount, dash);
                 drawPlayTime(fb, face, title ? games[sel].name : "",
-                             title ? readNumber(playPath(games[sel].id).c_str()) : 0, redirect, dash);
+                             playSeconds, redirect, dash);
             }
             if (favUp > 0) {
                 int middle;
@@ -785,7 +935,13 @@ int main() {
             ui::panel(fb, face, labels, item, powerMenu ? 1300 : focus == 12 ? 700 : 500, powerMenu ? 130 : menuAtDots || focus == 12 ? below : 160);
         }
         uint32_t *screen = (uint32_t *)scene->frameBuffers[scene->activeFrameBufferIdx];
-        for (int i = 0; i < ui::W * ui::H; i++) screen[i] = fb[i] | 0x80000000;
+        if (((uintptr_t)screen & 15) == 0) { // past the cache: the video memory is only written
+            const __m128i alpha = _mm_set1_epi32((int)0x80000000);
+            for (int i = 0; i < ui::W * ui::H; i += 4)
+                _mm_stream_si128((__m128i *)(screen + i), _mm_or_si128(_mm_load_si128((const __m128i *)(fb + i)), alpha));
+            _mm_sfence();
+        } else
+            for (int i = 0; i < ui::W * ui::H; i++) screen[i] = fb[i] | 0x80000000;
         scene->SubmitFlip(frame);
         scene->FrameWait(frame);
         scene->FrameBufferSwap();

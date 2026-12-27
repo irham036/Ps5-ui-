@@ -40,11 +40,20 @@ static long long minutesSince1970(int y, int m, int d, int h, int min) {
 static std::string localStamp(const std::string &utc) {
     int y, m, d, h, min;
     if (sscanf(utc.c_str(), "%d-%d-%dT%d:%d", &y, &m, &d, &h, &min) != 5 || y < 2000) return "";
-    long long shift = 0; // today's time zone offset, to the nearest quarter of an hour
-    TimeTable now = {};
-    if (sceRtcGetCurrentClockLocalTime(&now) >= 0) {
-        long long diff = minutesSince1970(now.year, now.month, now.day, now.hour, now.minute) - (long long)(::time(0) / 60);
-        shift = (diff + (diff < 0 ? -7 : 7)) / 15 * 15;
+    // zone and formats are asked once in ten seconds; callers hold trophyLock
+    static time_t asked = 0;
+    static long long shift = 0; // today's time zone offset, to the nearest quarter of an hour
+    static int32_t df = 1, tf = 1;
+    const time_t seconds = ::time(0);
+    if (!asked || seconds - asked >= 10 || seconds < asked) {
+        asked = seconds;
+        TimeTable now = {};
+        if (sceRtcGetCurrentClockLocalTime(&now) >= 0) {
+            long long diff = minutesSince1970(now.year, now.month, now.day, now.hour, now.minute) - (long long)(seconds / 60);
+            shift = (diff + (diff < 0 ? -7 : 7)) / 15 * 15;
+        }
+        sceSystemServiceParamGetInt(ORBIS_SYSTEM_SERVICE_PARAM_ID_DATE_FORMAT, &df);
+        sceSystemServiceParamGetInt(ORBIS_SYSTEM_SERVICE_PARAM_ID_TIME_FORMAT, &tf);
     }
     long long t = minutesSince1970(y, m, d, h, min) + shift;
     long long z = t / 1440 + 719468, era = z / 146097, doe = z - era * 146097;
@@ -52,9 +61,6 @@ static std::string localStamp(const std::string &utc) {
     long long mp = (5 * doy + 2) / 153;
     int day = doy - (153 * mp + 2) / 5 + 1, month = mp < 10 ? mp + 3 : mp - 9, year = yoe + era * 400 + (month <= 2);
     int hour = t % 1440 / 60, minute = t % 60;
-    int32_t df = 1, tf = 1;
-    sceSystemServiceParamGetInt(ORBIS_SYSTEM_SERVICE_PARAM_ID_DATE_FORMAT, &df);
-    sceSystemServiceParamGetInt(ORBIS_SYSTEM_SERVICE_PARAM_ID_TIME_FORMAT, &tf);
     char a[24], b[24];
     if (df == 0) snprintf(a, sizeof(a), "%04d/%02d/%02d", year, month, day);
     else if (df == 2) snprintf(a, sizeof(a), "%02d/%02d/%04d", month, day, year);

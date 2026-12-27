@@ -7,6 +7,8 @@
 #include <set>
 #include <vector>
 #include <map>
+#include <unordered_map>
+#include <emmintrin.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include "i18n.h"
@@ -19,6 +21,21 @@ static uint32_t mix(uint32_t a, uint32_t b, int t) { // t: 0..255
     uint32_t rb = (((a & 0xff00ff) * (255 - t) + (b & 0xff00ff) * t) >> 8) & 0xff00ff;
     uint32_t g = (((a & 0x00ff00) * (255 - t) + (b & 0x00ff00) * t) >> 8) & 0x00ff00;
     return rb | g;
+}
+// line[i] = mix(src[i], colour, t), four pixels at a time; the result is the same as mix()
+static void blendRow(uint32_t *out, const uint32_t *src, uint32_t colour, int t, int n) {
+    int i = 0;
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i keep = _mm_set1_epi16((short)(255 - t));
+    const __m128i add = _mm_mullo_epi16(_mm_unpacklo_epi8(_mm_set1_epi32((int)(colour & 0xffffff)), zero), _mm_set1_epi16((short)t));
+    const __m128i rgb = _mm_set1_epi32(0xffffff);
+    for (; i + 4 <= n; i += 4) {
+        __m128i p = _mm_loadu_si128((const __m128i *)(src + i));
+        __m128i lo = _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(p, zero), keep), add), 8);
+        __m128i hi = _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(p, zero), keep), add), 8);
+        _mm_storeu_si128((__m128i *)(out + i), _mm_and_si128(_mm_packus_epi16(lo, hi), rgb));
+    }
+    for (; i < n; i++) out[i] = mix(src[i], colour, t);
 }
 static void put(uint32_t *fb, int x, int y, uint32_t c, int a) {
     if (a <= 0 || x < 0 || y < 0 || x >= W || y >= H) return;
@@ -51,16 +68,16 @@ static void rrect(uint32_t *fb, int x, int y, int w, int h, int r, uint32_t c, i
                 for (int i = left; i < right; i++) line[i] = src[column[i]];
             else
                 for (int i = left; i < right; i++) line[i] = c;
-        } else {
-            for (int i = left; i < right; i++) line[i] = mix(line[i], src ? src[column[i]] : c, a);
-        }
+        } else if (src) {
+            for (int i = left; i < right; i++) line[i] = mix(line[i], src[column[i]], a);
+        } else if (right > left) blendRow(line + left, line + left, c, a, right - left);
         for (int i = right; i < i1; i++) corner(i);
     }
 }
 // letters are rendered by FreeType once and kept
 struct Glyph { int left, top, w, h, advance; std::vector<uint8_t> a; };
 static const Glyph &glyph(FT_Face f, int size, uint32_t ch) {
-    static std::map<uint64_t, Glyph> cache;
+    static std::unordered_map<uint64_t, Glyph> cache; // references stay valid when it grows
     static int current = 0;
     uint64_t key = (uint64_t)size << 32 | ch;
     auto found = cache.find(key);
@@ -86,10 +103,21 @@ static uint32_t next(const std::string &s, size_t &p) { // one UTF-8 letter
 static int text(uint32_t *fb, FT_Face f, int size, int x, int y, const std::string &s, uint32_t c, int a) {
     for (size_t p = 0; p < s.size();) {
         const Glyph &g = glyph(f, size, next(s, p));
-        if (a > 0)
-            for (int j = 0; j < g.h; j++)
-                for (int i = 0; i < g.w; i++)
-                    if (g.a[j * g.w + i]) put(fb, x + g.left + i, y - g.top + j, c, g.a[j * g.w + i] * a / 255);
+        if (a > 0) { // clipped once per letter instead of once per pixel
+            const int gx = x + g.left, gy = y - g.top;
+            const int i0 = gx < 0 ? -gx : 0, i1 = gx + g.w > W ? W - gx : g.w;
+            const int j0 = gy < 0 ? -gy : 0, j1 = gy + g.h > H ? H - gy : g.h;
+            for (int j = j0; j < j1; j++) {
+                const uint8_t *cover = g.a.data() + j * g.w;
+                uint32_t *line = fb + (ptrdiff_t)(gy + j) * W + gx;
+                for (int i = i0; i < i1; i++) {
+                    if (!cover[i]) continue;
+                    const int k = a >= 255 ? cover[i] : cover[i] * a / 255;
+                    if (k >= 255) line[i] = c;
+                    else if (k > 0) line[i] = mix(line[i], c, k);
+                }
+            }
+        }
         x += g.advance;
     }
     return x;
@@ -192,7 +220,12 @@ static void compose(uint32_t *out, const uint32_t *wall) {
     if (!wall) wall = theme;
     for (int y = 0; y < H; y++) {
         int shade = 70 + y * 150 / H;
-        for (int x = 0; x < W; x++) out[y * W + x] = mix(wall ? wall[y * W + x] : 0x243a75, 0x05070d, shade);
+        uint32_t *line = out + y * W;
+        if (wall) blendRow(line, wall + y * W, 0x05070d, shade, W);
+        else {
+            const uint32_t flat = mix(0x243a75, 0x05070d, shade);
+            for (int x = 0; x < W; x++) line[x] = flat;
+        }
     }
 }
 static const uint32_t *logo = 0; // of the active HEN; without one the star is drawn
@@ -257,7 +290,7 @@ static void draw(uint32_t *fb, FT_Face f, const std::vector<Game> &games, const 
     auto a = [shown](int v) { return v * shown / 255; }; // the whole lower block fades in
     bool dir = counts[sel] >= 0, open = running.count(games[sel].id), play = focus == 0 || focus == 8;
     text(fb, f, 72, 96, 690, clip(games[sel].name, 44), 0xffffff, a(255));
-    std::string sub = dir ? std::string(tr("Folder. Items: ", "Папка. Элементов: ")) + std::to_string(counts[sel]) : games[sel].id;
+    std::string sub = games[sel].id == "L:" ? std::string(tr("Items: ", "Элементов: ")) + std::to_string(counts[sel]) : dir ? std::string(tr("Folder. Items: ", "Папка. Элементов: ")) + std::to_string(counts[sel]) : games[sel].id;
     int end = text(fb, f, 30, 100, 748, sub, 0xffffff, a(150));
     if (open) text(fb, f, 30, end + 40, 748, tr("Running now", "Запущено"), 0x2ecc71, a(255));
     rrect(fb, 96, 800, 280, 80, 40, 0xffffff, a(play ? 255 : 60));

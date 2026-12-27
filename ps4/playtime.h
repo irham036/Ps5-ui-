@@ -26,10 +26,10 @@ static void writeNumber(const std::string &path, long long n) { // never leaves 
     bool ok = fprintf(f, "%lld\n", n) > 0;
     if (fclose(f) == 0 && ok) rename(part.c_str(), path.c_str());
 }
-static void playFront() { // app side, once a second
+static void playFront() { // app side, every 3 s
     static time_t last = 0;
     time_t now = time(0);
-    if (now == last) return;
+    if (now >= last && now - last < 3) return;
     last = now;
     mkdir("/user/data/orbita", 0777);
     writeNumber(PLAY_FRONT, now);
@@ -44,7 +44,7 @@ struct PlayClock { // daemon side
         if (gap >= 0 && gap < 2) return;
         last = now;
         std::string current;
-        if (now - readNumber(PLAY_FRONT) > 3) { // Orbita on screen: the game is not being played
+        if (now - readNumber(PLAY_FRONT) > 5) { // Orbita on screen: the game is not being played
             lncReady();
             char title[32] = {0};
             int app = sceSystemServiceGetAppIdOfBigApp();

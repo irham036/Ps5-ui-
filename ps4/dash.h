@@ -47,7 +47,6 @@ static void trophyTotals(Totals &t, int user, const std::vector<std::pair<std::s
             if (tr_.unlocked) set.earned++, set.got[tr_.grade]++, t.earned++, t.got[tr_.grade]++;
             if (raw > set.last) set.last = raw;
         });
-    sqlite3_close(db);
     pthread_mutex_unlock(&trophyLock);
     for (auto &g : installed) { // to show the game's own icon
         std::string np = commId(g.first);

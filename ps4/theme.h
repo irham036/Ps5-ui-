@@ -40,17 +40,39 @@ static bool useTheme(const std::string &path) {
     ui::theme = themePixels;
     return true;
 }
-// "" puts the standard blue background back
-static bool setTheme(const std::string &path) {
-    if (path.empty()) {
-        unlink(THEME_FILE);
-        ui::theme = 0;
+// Decodes and saves the chosen picture away from the screen thread; "" is the standard background
+struct ThemeJob {
+    std::atomic<int> state{0}; // 0 idle, 1 working, 2 ready
+    std::string path;
+    uint32_t *pixels = 0;
+    static void *work(void *arg) {
+        ThemeJob *j = (ThemeJob *)arg;
+        j->pixels = loadCover(j->path, ui::W, ui::H);
+        if (j->pixels && copy(j->path, THEME_FILE ".tmp")) rename(THEME_FILE ".tmp", THEME_FILE);
+        j->state = 2;
+        return 0;
+    }
+    void start(const std::string &picture) {
+        path = picture, pixels = 0;
+        if (path.empty()) { state = 2; return; }
+        state = 1;
+        if (!spawn(work, this)) state = 2; // reported as a picture that cannot be opened
+    }
+    // call only while nothing is composing a wallpaper; false if the picture could not be read
+    bool apply() {
+        state = 0;
+        if (path.empty()) {
+            unlink(THEME_FILE);
+            ui::theme = 0;
+            return true;
+        }
+        if (!pixels) return false;
+        memcpy(themePixels, pixels, sizeof(themePixels));
+        free(pixels), pixels = 0;
+        ui::theme = themePixels;
         return true;
     }
-    if (!useTheme(path)) return false;
-    if (copy(path, THEME_FILE ".tmp")) rename(THEME_FILE ".tmp", THEME_FILE);
-    return true;
-}
+};
 static void findPictures(const std::string &dir, std::vector<std::pair<std::string, std::string>> &out, int depth) {
     DIR *d = opendir(dir.c_str());
     if (!d) return;
@@ -67,7 +89,7 @@ static void findPictures(const std::string &dir, std::vector<std::pair<std::stri
 }
 struct Gallery { // thumbnails are decoded one at a time in a thread
     std::vector<std::string> files; // the first entry "" is the standard background
-    std::vector<uint32_t *> thumbs;
+    std::vector<uint32_t *> thumbs; // freed by close()
     std::vector<bool> tried;
     int row = 0, top = 0; // selected entry, first visible line
     std::atomic<int> state{0};
@@ -79,6 +101,11 @@ struct Gallery { // thumbnails are decoded one at a time in a thread
         g->result = loadCover(g->jobPath, THUMB_W, THUMB_H);
         g->state = 2;
         return 0;
+    }
+    void close() { // thumbnails take about 360 KB each
+        for (auto *p : thumbs) free(p);
+        thumbs.assign(files.size(), 0), tried.assign(files.size(), false);
+        visit++;
     }
     void open() {
         std::vector<std::pair<std::string, std::string>> found;
