@@ -10,11 +10,6 @@
 #include "sfx.h"
 #include "theme.h"
 #include "folders.h"
-#include "import.h"
-#include "newgames.h"
-#include "library.h"
-#define HOME_LIMIT "/user/data/ifps5_limit" // present: the home row is limited
-#define HOME_TILES 12                       // the library tile is not counted
 #include "patches.h"
 #include "hen.h"
 #include "clock.h"
@@ -45,7 +40,7 @@ static void step(const char *what) {
 
 // menu actions
 enum Act { CANCEL, CLOSE_APP, INFO, RENAME, DELETE, DELETE_YES, NEW_FOLDER, PICK, RENAME_FOLDER, DELETE_FOLDER, DELETE_FOLDER_YES,
-           TAKE_OUT, FAVORITE, UNFAVORITE, PATCHES, REDIRECT, PS4_SETTINGS, REST, OFF, RESTART, OFF_YES, RESTART_YES, SOUND, THEMES, AUTOSTART, IMPORT_FOLDERS, APP_SETTINGS, LIMIT };
+           TAKE_OUT, FAVORITE, UNFAVORITE, PATCHES, REDIRECT, PS4_SETTINGS, REST, OFF, RESTART, OFF_YES, RESTART_YES, SOUND, THEMES, AUTOSTART };
 typedef std::vector<std::pair<std::string, Act>> Menu;
 
 static bool isFolder(const std::string &id) { return !id.compare(0, 2, "F:"); }
@@ -93,10 +88,8 @@ int main() {
     if (root) {
         all = loadGames();
         folders = loadFolders();
-        limited = access(HOME_LIMIT, F_OK) == 0;
         favorites = loadFavorites();
         applyNames(all);
-        noteNew(all, externalPresent());
         sortRecent(all);
         for (auto &g : all)
             if (isApp(g)) apps.insert(g.id);
@@ -176,8 +169,6 @@ int main() {
     ui::compose(base, 0);
     int sel = 0, frame = 0, dirty = 2;
     float pos = 0, speed = 0;
-    static Library lib;
-    bool limited = false;
     std::vector<uint32_t *> folderIcons;
     // rebuild the row of tiles, keeping "keep" selected when it is still there
     auto rebuild = [&](const std::string &keep) {
@@ -185,38 +176,19 @@ int main() {
         folderIcons.clear(), games.clear(), counts.clear();
         std::set<std::string> installed;
         for (auto &g : all) installed.insert(g.id);
-        std::vector<bool> placed(folders.size(), false);
-        auto addFolder = [&](int i) {
-            int n = 0;
-            for (auto &id : folders[i].ids) n += installed.count(id);
-            folderIcons.push_back(folderIcon(folders[i], all));
-            games.push_back({"F:" + std::to_string(i), folders[i].name, "", folderIcons.back()});
-            counts.push_back(n);
-            placed[i] = true;
-        };
-        for (auto &g : all) { // "all" is newest first: a folder stands where its newest item would
-            if (opened >= 0) {
-                if (folders[opened].ids.count(g.id)) games.push_back(g), counts.push_back(-1);
-                continue;
+        if (opened < 0) // folders come first, on both tabs
+            for (int i = 0; i < (int)folders.size(); i++) {
+                int n = 0;
+                for (auto &id : folders[i].ids) n += installed.count(id);
+                folderIcons.push_back(folderIcon(folders[i], all));
+                games.push_back({"F:" + std::to_string(i), folders[i].name, "", folderIcons.back()});
+                counts.push_back(n);
             }
-            int in = folderOf(folders, g.id);
-            if (in >= 0) {
-                if (!placed[in]) addFolder(in); // on both tabs
-            } else if ((apps.count(g.id) != 0) == (tab == 1)) games.push_back(g), counts.push_back(-1);
+        for (auto &g : all) {
+            bool show = opened >= 0 ? folders[opened].ids.count(g.id) != 0
+                                    : (apps.count(g.id) != 0) == (tab == 1) && folderOf(folders, g.id) < 0;
+            if (show) games.push_back(g), counts.push_back(-1);
         }
-        if (opened < 0) // empty folders go to the end
-            for (int i = 0; i < (int)folders.size(); i++)
-                if (!placed[i]) addFolder(i);
-        if (opened < 0 && limited) { // every folder stays, the newest titles fill the rest
-            int room = HOME_TILES;
-            for (int c : counts) room -= c >= 0;
-            int kept = 0;
-            for (int i = 0; i < (int)games.size(); i++)
-                if (counts[i] >= 0 || room-- > 0) games[kept] = games[i], counts[kept] = counts[i], kept++;
-            games.resize(kept), counts.resize(kept);
-        }
-        if (opened < 0) // the library is always last
-            games.push_back({LIB_ID, tr("Library", "Библиотека"), "", libraryIcon()}), counts.push_back(all.size());
         sel = 0;
         for (int i = 0; i < (int)games.size(); i++)
             if (games[i].id == keep) sel = i;
@@ -289,7 +261,9 @@ int main() {
             unlink(GO_HOME);
             page = 0, item = -1, picking = patching = false, status = "";
             if (opened >= 0) opened = -1, rebuild("");
-            focus = 0, sel = 0, dirty = 2; // the newest tile, folder or not
+            focus = 0, sel = 0, dirty = 2;
+            for (int i = 0; i < (int)games.size(); i++)
+                if (counts[i] < 0) { sel = i; break; } // folders stand before the titles
         }
         if (root) playFront(); // the daemon does not count play time meanwhile
         pads.refresh(user); // a second controller can sign in at any moment
@@ -308,12 +282,12 @@ int main() {
             // holding left/right keeps scrolling until the end of the row
             static uint64_t repeat = 0;
             unsigned arrows = picking || patching || page ? ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN : ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT;
-            if (page == 5 || page == 6) arrows = ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT;
+            if (page == 5) arrows = ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT;
             unsigned held = d.buttons & arrows;
             if (down & held) repeat = sceKernelGetProcessTime() + 350000;
             else if (held && sceKernelGetProcessTime() >= repeat) down |= held, repeat = sceKernelGetProcessTime() + 100000;
             const unsigned pressed = down;
-            auto where = [&] { return std::vector<int>{focus, sel, favSel, tab, scroll, pickRow, patchRow, libRow, gallery.row, lib.cell, lib.section, lib.zone, lib.row}; };
+            auto where = [&] { return std::vector<int>{focus, sel, favSel, tab, scroll, pickRow, patchRow, libRow, gallery.row}; };
             const std::vector<int> wasAt = where();
             const int wasItem = item, wasFocus = focus, wasFolder = opened;
             const int wasScreen = picking || patching ? 1 : page == 4 ? 2 : page ? 1 : 0; // depth
@@ -373,14 +347,6 @@ int main() {
                 if (down & ORBIS_PAD_BUTTON_CIRCLE) page = 0, dirty = 2;
                 down = 0;
             }
-            if (page == 6) { // library
-                bool close = false;
-                std::string id = down ? lib.input(down, all, apps, close) : "";
-                if (close) page = 0;
-                if (!id.empty()) status = "", start(id), lib.cell = lib.top = 0;
-                if (down) dirty = 2;
-                down = 0;
-            }
             if (page == 3) { // every game with trophies
                 int n = totals.sets.size();
                 if ((down & ORBIS_PAD_BUTTON_UP) && libRow > 0) libRow--, dirty = 2;
@@ -433,33 +399,6 @@ int main() {
                     else if (pick == RESTART_YES) power(POWER_RESTART);
                     else if (pick == PS4_SETTINGS) openSettings(user);
                     else if (pick == THEMES) gallery.open(), page = 5;
-                    else if (pick == APP_SETTINGS || pick == LIMIT) {
-                        if (pick == LIMIT) {
-                            if (limited) unlink(HOME_LIMIT);
-                            else writeText(HOME_LIMIT, "on\n");
-                            limited = access(HOME_LIMIT, F_OK) == 0;
-                            rebuild(games.empty() ? "" : std::string(games[sel].id));
-                        }
-                        rows = {{limited ? tr("Limit home screen to 12: On", "Ограничить до 12 на главном: вкл")
-                                         : tr("Limit home screen to 12: Off", "Ограничить до 12 на главном: выкл"), LIMIT},
-                                {tr("Close", "Закрыть"), CANCEL}};
-                        item = 0;
-                    }
-                    else if (pick == IMPORT_FOLDERS) {
-                        std::set<std::string> installed;
-                        for (auto &g : all) installed.insert(g.id);
-                        std::vector<Folder> ps4;
-                        if (!readPs4Folders(user, installed, ps4))
-                            status = tr("Could not read the PS4 folders", "Не удалось прочитать папки PS4");
-                        else if (ps4.empty())
-                            status = tr("No PS4 folders with installed titles", "Нет папок PS4 с установленными играми");
-                        else {
-                            int n = mergeFolders(folders, ps4);
-                            opened = -1, focus = 0, rebuild("");
-                            status = std::string(tr("Folders imported: ", "Перенесено папок: ")) + std::to_string(n);
-                            save(); // replaces the message if writing fails
-                        }
-                    }
                     else if (pick == SOUND) {
                         sfx::setEnabled(!sfx::enabled);
                         rows[1].first = sfx::enabled ? tr("Sounds: On", "Звуки: вкл") : tr("Sounds: Off", "Звуки: выкл");
@@ -643,8 +582,6 @@ int main() {
                         {autostart ? tr("Open after boot: On", "Открывать после загрузки: вкл")
                           : tr("Open after boot: Off", "Открывать после загрузки: выкл"), AUTOSTART},
                         {tr("Theme", "Тема"), THEMES},
-                        {tr("App settings", "Настройки приложений"), APP_SETTINGS},
-                        {tr("Import PS4 folders", "Перенести папки с PS4"), IMPORT_FOLDERS},
                         {tr("PS4 settings", "Настройки PS4"), PS4_SETTINGS},
                         {std::string(tr("Orbita ", "Орбита ")) + APP_VERSION + (updateInfo.empty() ? "" : ": " + updateInfo), CANCEL},
                         {tr("Close", "Закрыть"), CANCEL}},
@@ -658,7 +595,7 @@ int main() {
             else if ((down & ORBIS_PAD_BUTTON_OPTIONS) || (cross && focus == 1 && !games.empty())) {
                 rows.clear(), item = 0, dirty = 2, powerMenu = false;
                 menuAtDots = cross && focus == 1;
-                target = games.empty() || games[sel].id == LIB_ID ? "" : games[sel].id;
+                target = games.empty() ? "" : games[sel].id;
                 auto add = [&](const char *label, Act a) { rows.push_back({label, a}); };
                 if (!target.empty() && !isFolder(target) && !apps.count(target))
                     add("\xe2\x98\x85 GoldHEN Patch Menu \xe2\x98\x85", PATCHES); // games only
@@ -685,8 +622,6 @@ int main() {
                     if (!target.empty()) add(tr("Delete", "Удалить"), DELETE);
                 }
                 add(tr("Cancel", "Отмена"), CANCEL);
-            } else if (cross && (focus == 0 || focus == 8) && !games.empty() && counts[sel] >= 0 && games[sel].id == LIB_ID) {
-                lib.open(tab), page = 6, status = "", dirty = 2;
             } else if (cross && (focus == 0 || focus == 8) && !games.empty() && counts[sel] >= 0) { // open a folder
                 opened = atoi(games[sel].id.c_str() + 2), focus = 0, status = "";
                 ui::compose(base, 0);
@@ -752,22 +687,6 @@ int main() {
                 cache.clear(), shownId = ""; // trophies may have changed
             }
         }
-        static uint64_t looked = 0; // anything installed since the last look?
-        if (root && resting && item < 0 && !picking && !patching && !page && time - looked > 5000000) {
-            looked = time;
-            auto fresh = findInstalled(all);
-            if (!fresh.empty()) {
-                const std::string keep = games.empty() ? "" : games[sel].id;
-                applyNames(fresh);
-                for (auto &g : fresh) {
-                    if (isApp(g)) apps.insert(g.id);
-                    all.push_back(g);
-                }
-                noteNew(all, externalPresent());
-                sortRecent(all);
-                rebuild(keep), scanning = false, checked = 0;
-            }
-        }
         if (!games.empty()) { // hide the lower block while scrolling, then fade it in
             const std::string &id = games[sel].id;
             if (id != shownId || pos != sel) {
@@ -831,7 +750,6 @@ int main() {
             drawPicker(fb, face, base, folders[pickFolder].name, all, apps, folders, pickFolder, chosen, pickRow, pickTop);
         else if (patching) drawPatches(fb, face, base, patchGame, patchVersion, patches, patchRow, patchError);
         else if (page == 5) drawGallery(fb, face, base, gallery);
-        else if (page == 6) lib.draw(fb, face, base, all, apps, running, status);
         else if (page == 3) drawLibrary(fb, face, base, totals, all, libRow, libTop);
         else if (page == 4) drawDetails(fb, face, base, libGame, libDetails, scroll, 2);
         else if (page) drawDetails(fb, face, base, games[sel], details, scroll, page);
