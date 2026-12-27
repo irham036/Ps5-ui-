@@ -78,6 +78,7 @@ int main() {
     Favorites favorites;     // shown on the arc (focus 12)
     std::vector<int> counts;          // per tile: -1, or the number of items in a folder
     int tab = 0, opened = -1;         // index of the open folder
+    bool limited = false;             // the home row shows HOME_TILES at most
     sceCommonDialogInitialize();
     art::load("/app0/assets/trophies/"); // before the jailbreak changes what /app0 means
     sfx::start("/app0/assets/sounds/");
@@ -177,7 +178,6 @@ int main() {
     int sel = 0, frame = 0, dirty = 2;
     float pos = 0, speed = 0;
     static Library lib;
-    bool limited = false;
     std::vector<uint32_t *> folderIcons;
     // rebuild the row of tiles, keeping "keep" selected when it is still there
     auto rebuild = [&](const std::string &keep) {
