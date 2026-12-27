@@ -257,7 +257,7 @@ static void draw(uint32_t *fb, FT_Face f, const std::vector<Game> &games, const 
     auto a = [shown](int v) { return v * shown / 255; }; // the whole lower block fades in
     bool dir = counts[sel] >= 0, open = running.count(games[sel].id), play = focus == 0 || focus == 8;
     text(fb, f, 72, 96, 690, clip(games[sel].name, 44), 0xffffff, a(255));
-    std::string sub = dir ? std::string(tr("Folder. Items: ", "Папка. Элементов: ")) + std::to_string(counts[sel]) : games[sel].id;
+    std::string sub = games[sel].id == "L:" ? std::string(tr("Items: ", "Элементов: ")) + std::to_string(counts[sel]) : dir ? std::string(tr("Folder. Items: ", "Папка. Элементов: ")) + std::to_string(counts[sel]) : games[sel].id;
     int end = text(fb, f, 30, 100, 748, sub, 0xffffff, a(150));
     if (open) text(fb, f, 30, end + 40, 748, tr("Running now", "Запущено"), 0x2ecc71, a(255));
     rrect(fb, 96, 800, 280, 80, 40, 0xffffff, a(play ? 255 : 60));
