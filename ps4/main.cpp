@@ -10,6 +10,7 @@
 #include "sfx.h"
 #include "theme.h"
 #include "folders.h"
+#include "import.h"
 #include "patches.h"
 #include "hen.h"
 #include "clock.h"
@@ -40,7 +41,7 @@ static void step(const char *what) {
 
 // menu actions
 enum Act { CANCEL, CLOSE_APP, INFO, RENAME, DELETE, DELETE_YES, NEW_FOLDER, PICK, RENAME_FOLDER, DELETE_FOLDER, DELETE_FOLDER_YES,
-           TAKE_OUT, FAVORITE, UNFAVORITE, PATCHES, REDIRECT, PS4_SETTINGS, REST, OFF, RESTART, OFF_YES, RESTART_YES, SOUND, THEMES, AUTOSTART };
+           TAKE_OUT, FAVORITE, UNFAVORITE, PATCHES, REDIRECT, PS4_SETTINGS, REST, OFF, RESTART, OFF_YES, RESTART_YES, SOUND, THEMES, AUTOSTART, IMPORT_FOLDERS };
 typedef std::vector<std::pair<std::string, Act>> Menu;
 
 static bool isFolder(const std::string &id) { return !id.compare(0, 2, "F:"); }
@@ -399,6 +400,21 @@ int main() {
                     else if (pick == RESTART_YES) power(POWER_RESTART);
                     else if (pick == PS4_SETTINGS) openSettings(user);
                     else if (pick == THEMES) gallery.open(), page = 5;
+                    else if (pick == IMPORT_FOLDERS) {
+                        std::set<std::string> installed;
+                        for (auto &g : all) installed.insert(g.id);
+                        std::vector<Folder> ps4;
+                        if (!readPs4Folders(user, installed, ps4))
+                            status = tr("Could not read the PS4 folders", "Не удалось прочитать папки PS4");
+                        else if (ps4.empty())
+                            status = tr("No PS4 folders with installed titles", "Нет папок PS4 с установленными играми");
+                        else {
+                            int n = mergeFolders(folders, ps4);
+                            opened = -1, focus = 0, rebuild("");
+                            status = std::string(tr("Folders imported: ", "Перенесено папок: ")) + std::to_string(n);
+                            save(); // replaces the message if writing fails
+                        }
+                    }
                     else if (pick == SOUND) {
                         sfx::setEnabled(!sfx::enabled);
                         rows[1].first = sfx::enabled ? tr("Sounds: On", "Звуки: вкл") : tr("Sounds: Off", "Звуки: выкл");
@@ -582,6 +598,7 @@ int main() {
                         {autostart ? tr("Open after boot: On", "Открывать после загрузки: вкл")
                           : tr("Open after boot: Off", "Открывать после загрузки: выкл"), AUTOSTART},
                         {tr("Theme", "Тема"), THEMES},
+                        {tr("Import PS4 folders", "Перенести папки с PS4"), IMPORT_FOLDERS},
                         {tr("PS4 settings", "Настройки PS4"), PS4_SETTINGS},
                         {std::string(tr("Orbita ", "Орбита ")) + APP_VERSION + (updateInfo.empty() ? "" : ": " + updateInfo), CANCEL},
                         {tr("Close", "Закрыть"), CANCEL}},
