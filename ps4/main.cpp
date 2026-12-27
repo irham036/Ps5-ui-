@@ -11,6 +11,7 @@
 #include "theme.h"
 #include "folders.h"
 #include "import.h"
+#include "newgames.h"
 #include "patches.h"
 #include "hen.h"
 #include "clock.h"
@@ -91,6 +92,7 @@ int main() {
         folders = loadFolders();
         favorites = loadFavorites();
         applyNames(all);
+        noteNew(all, externalPresent());
         sortRecent(all);
         for (auto &g : all)
             if (isApp(g)) apps.insert(g.id);
@@ -177,19 +179,28 @@ int main() {
         folderIcons.clear(), games.clear(), counts.clear();
         std::set<std::string> installed;
         for (auto &g : all) installed.insert(g.id);
-        if (opened < 0) // folders come first, on both tabs
-            for (int i = 0; i < (int)folders.size(); i++) {
-                int n = 0;
-                for (auto &id : folders[i].ids) n += installed.count(id);
-                folderIcons.push_back(folderIcon(folders[i], all));
-                games.push_back({"F:" + std::to_string(i), folders[i].name, "", folderIcons.back()});
-                counts.push_back(n);
+        std::vector<bool> placed(folders.size(), false);
+        auto addFolder = [&](int i) {
+            int n = 0;
+            for (auto &id : folders[i].ids) n += installed.count(id);
+            folderIcons.push_back(folderIcon(folders[i], all));
+            games.push_back({"F:" + std::to_string(i), folders[i].name, "", folderIcons.back()});
+            counts.push_back(n);
+            placed[i] = true;
+        };
+        for (auto &g : all) { // "all" is newest first: a folder stands where its newest item would
+            if (opened >= 0) {
+                if (folders[opened].ids.count(g.id)) games.push_back(g), counts.push_back(-1);
+                continue;
             }
-        for (auto &g : all) {
-            bool show = opened >= 0 ? folders[opened].ids.count(g.id) != 0
-                                    : (apps.count(g.id) != 0) == (tab == 1) && folderOf(folders, g.id) < 0;
-            if (show) games.push_back(g), counts.push_back(-1);
+            int in = folderOf(folders, g.id);
+            if (in >= 0) {
+                if (!placed[in]) addFolder(in); // on both tabs
+            } else if ((apps.count(g.id) != 0) == (tab == 1)) games.push_back(g), counts.push_back(-1);
         }
+        if (opened < 0) // empty folders go to the end
+            for (int i = 0; i < (int)folders.size(); i++)
+                if (!placed[i]) addFolder(i);
         sel = 0;
         for (int i = 0; i < (int)games.size(); i++)
             if (games[i].id == keep) sel = i;
@@ -262,9 +273,7 @@ int main() {
             unlink(GO_HOME);
             page = 0, item = -1, picking = patching = false, status = "";
             if (opened >= 0) opened = -1, rebuild("");
-            focus = 0, sel = 0, dirty = 2;
-            for (int i = 0; i < (int)games.size(); i++)
-                if (counts[i] < 0) { sel = i; break; } // folders stand before the titles
+            focus = 0, sel = 0, dirty = 2; // the newest tile, folder or not
         }
         if (root) playFront(); // the daemon does not count play time meanwhile
         pads.refresh(user); // a second controller can sign in at any moment
@@ -702,6 +711,22 @@ int main() {
                 }
                 running = found, dirty = 2;
                 cache.clear(), shownId = ""; // trophies may have changed
+            }
+        }
+        static uint64_t looked = 0; // anything installed since the last look?
+        if (root && resting && item < 0 && !picking && !patching && !page && time - looked > 5000000) {
+            looked = time;
+            auto fresh = findInstalled(all);
+            if (!fresh.empty()) {
+                const std::string keep = games.empty() ? "" : games[sel].id;
+                applyNames(fresh);
+                for (auto &g : fresh) {
+                    if (isApp(g)) apps.insert(g.id);
+                    all.push_back(g);
+                }
+                noteNew(all, externalPresent());
+                sortRecent(all);
+                rebuild(keep), scanning = false, checked = 0;
             }
         }
         if (!games.empty()) { // hide the lower block while scrolling, then fade it in
