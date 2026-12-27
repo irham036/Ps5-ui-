@@ -15,9 +15,19 @@ static void sortRecent(std::vector<ui::Game> &games) { // last launched first
     FILE *f = fopen(RECENT, "r");
     while (f && fgets(line, sizeof(line), f)) {
         line[strcspn(line, "\n")] = 0;
-        rank[line] = ++n;
+        if (line[0]) rank[line] = ++n;
     }
     if (f) fclose(f);
+    if (n > (int)rank.size() + 32) { // drop the older repeats, or the file grows for ever
+        std::map<int, std::string> order;
+        for (auto &r : rank) order[r.second] = r.first;
+        FILE *out = fopen(RECENT ".tmp", "w");
+        if (out) {
+            bool ok = true;
+            for (auto &o : order) ok = fprintf(out, "%s\n", o.second.c_str()) > 0 && ok;
+            if (fclose(out) == 0 && ok) rename(RECENT ".tmp", RECENT);
+        }
+    }
     std::stable_sort(games.begin(), games.end(), [&](const ui::Game &a, const ui::Game &b) { return rank[a.id] > rank[b.id]; });
 }
 static void remember(const std::string &id) {
@@ -68,10 +78,13 @@ static void closeApp(const std::string &id) {
     if (r != 0) r = sceLncUtilKillApp(app);
     notify(r < 0 ? tr("Close error", "Ошибка закрытия") : tr("App closed", "Приложение закрыто"), r < 0 ? r : 0);
 }
-struct Wallpaper { // decodes in a thread so scrolling never stalls
+struct Wallpaper { // decodes in a thread so scrolling never stalls; the last few are kept
+    static const int KEEP = 3;
     std::atomic<int> state{0}; // 0 idle, 1 working, 2 ready
     std::string id, meta;
     uint32_t out[ui::W * ui::H];
+    struct Kept { std::string id; uint32_t *pixels = 0; uint64_t used = 0; } kept[KEEP];
+    uint64_t uses = 0;
     static void *work(void *arg) {
         Wallpaper *w = (Wallpaper *)arg;
         uint32_t *img = image(w->meta + "/pic1.png", ui::W, ui::H);
@@ -83,8 +96,25 @@ struct Wallpaper { // decodes in a thread so scrolling never stalls
     }
     void request(const ui::Game &g) {
         id = g.id, meta = g.meta, state = 1;
-        pthread_t t;
-        if (pthread_create(&t, 0, work, this)) state = 0;
-        else pthread_detach(t);
+        if (!spawn(work, this)) state = 0;
+    }
+    const uint32_t *find(const std::string &wanted) {
+        for (auto &k : kept)
+            if (k.pixels && k.id == wanted) return k.used = ++uses, k.pixels;
+        return 0;
+    }
+    void store() { // the picture in "out", over the one unused longest
+        Kept *slot = &kept[0];
+        for (auto &k : kept) {
+            if (k.id == id) { slot = &k; break; }
+            if (k.used < slot->used) slot = &k;
+        }
+        if (!slot->pixels) slot->pixels = (uint32_t *)malloc(sizeof(out));
+        if (!slot->pixels) return; // short of memory: simply not kept
+        memcpy(slot->pixels, out, sizeof(out));
+        slot->id = id, slot->used = ++uses;
+    }
+    void forget() { // the theme changed
+        for (auto &k : kept) free(k.pixels), k = Kept();
     }
 };

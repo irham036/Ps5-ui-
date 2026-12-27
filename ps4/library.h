@@ -4,6 +4,7 @@
 #include <set>
 #include <algorithm>
 #include "details.h"
+#include "library_icon.h"
 #define LIB_ID "L:" // the last tile of the home row
 #define LIB_SORT "/user/data/ifps5_library.txt"
 
@@ -12,6 +13,9 @@ struct Library {
     std::string ask, askName;                              // the title the question is about
     int sort[3] = {0, 0, 0};                               // per section: recent, A-Z, Z-A, size
     std::map<std::string, uint64_t> sizes;
+    std::vector<const ui::Game *> list; // what items() built last
+    int listed = -1;                    // section * 4 + sort of "list"; -1: build again
+    void changed() { listed = -1; }     // the installed titles moved or changed
 
     static const char *sortName(int i) {
         return i == 0 ? tr("Recent", "Недавние") : i == 1 ? tr("Name A-Z", "Название А-Я")
@@ -35,24 +39,36 @@ struct Library {
             fclose(f);
         }
         for (int &s : sort) s = s < 0 || s > 3 ? 0 : s;
-        section = tab ? 2 : 1, zone = 1, cell = top = 0, sizes.clear();
+        section = tab ? 2 : 1, zone = 1, cell = top = 0, sizes.clear(), changed();
     }
-    std::vector<const ui::Game *> items(const std::vector<ui::Game> &all, const std::set<std::string> &apps) {
-        std::vector<const ui::Game *> out; // "all" is already newest first
-        for (auto &g : all)
-            if (section == 0 || (apps.count(g.id) != 0) == (section == 2)) out.push_back(&g);
+    const std::vector<const ui::Game *> &items(const std::vector<ui::Game> &all, const std::set<std::string> &apps) {
         const int how = sort[section];
-        if (how == 3)
-            for (auto *g : out)
-                if (!sizes.count(g->id)) {
-                    std::string root = g->meta.find("external") != std::string::npos ? "/mnt/ext0/user/" : "/user/";
-                    sizes[g->id] = fileSize(root + "app/" + g->id + "/app.pkg") + fileSize(root + "patch/" + g->id + "/patch.pkg");
-                }
-        if (how) std::stable_sort(out.begin(), out.end(), [&](const ui::Game *a, const ui::Game *b) {
-            if (how == 3) return sizes[a->id] > sizes[b->id];
-            return how == 1 ? key(a->name) < key(b->name) : key(b->name) < key(a->name);
+        if (listed == section * 4 + how) return list;
+        listed = section * 4 + how;
+        list.clear(); // "all" is already newest first
+        for (auto &g : all)
+            if (section == 0 || (apps.count(g.id) != 0) == (section == 2)) list.push_back(&g);
+        if (!how) return list;
+        // every key is made once, not once per comparison
+        std::vector<std::pair<std::string, const ui::Game *>> named;
+        std::vector<std::pair<uint64_t, const ui::Game *>> sized;
+        for (auto *g : list) {
+            if (how != 3) { named.push_back({key(g->name), g}); continue; }
+            if (!sizes.count(g->id)) {
+                std::string root = g->meta.find("external") != std::string::npos ? "/mnt/ext0/user/" : "/user/";
+                sizes[g->id] = fileSize(root + "app/" + g->id + "/app.pkg") + fileSize(root + "patch/" + g->id + "/patch.pkg");
+            }
+            sized.push_back({sizes[g->id], g});
+        }
+        std::stable_sort(named.begin(), named.end(), [how](const std::pair<std::string, const ui::Game *> &a,
+                                                           const std::pair<std::string, const ui::Game *> &b) {
+            return how == 1 ? a.first < b.first : b.first < a.first;
         });
-        return out;
+        std::stable_sort(sized.begin(), sized.end(), [](const std::pair<uint64_t, const ui::Game *> &a,
+                                                        const std::pair<uint64_t, const ui::Game *> &b) { return a.first > b.first; });
+        for (size_t i = 0; i < named.size(); i++) list[i] = named[i].second;
+        for (size_t i = 0; i < sized.size(); i++) list[i] = sized[i].second;
+        return list;
     }
     // handles the pad; returns the title to start, or ""; "close" is set on leaving
     std::string input(unsigned down, const std::vector<ui::Game> &all, const std::set<std::string> &apps, bool &close) {
@@ -79,7 +95,7 @@ struct Library {
         }
         if (back) return close = true, "";
         if (down & ORBIS_PAD_BUTTON_SQUARE) return zone = 3, row = sort[section], "";
-        auto list = items(all, apps);
+        const auto &list = items(all, apps);
         const int n = list.size();
         if (cell >= n) cell = n ? n - 1 : 0;
         if (zone == 0) {
@@ -105,7 +121,7 @@ struct Library {
               const std::set<std::string> &running, const std::string &status) {
         using namespace ui;
         memcpy(fb, base, W * H * 4);
-        auto list = items(all, apps);
+        const auto &list = items(all, apps);
         text(fb, f, 48, 96, 100, tr("Library", "Библиотека"), 0xffffff, 255);
         text(fb, f, 26, 98, 150, status, 0xffffff, 220);
         const char *names[3] = {tr("All", "Все"), tr("Games", "Игры"), tr("Apps", "Приложения")};
@@ -146,13 +162,16 @@ struct Library {
         }
     }
 };
-// home tile: four squares
+// home tile
 static uint32_t *libraryIcon() {
     static uint32_t p[220 * 220];
-    for (int y = 0; y < 220; y++)
-        for (int x = 0; x < 220; x++) {
-            bool in = ((x >= 48 && x < 102) || (x >= 118 && x < 172)) && ((y >= 48 && y < 102) || (y >= 118 && y < 172));
-            p[y * 220 + x] = in ? 0xd5e3ff : 0x1c2c55;
-        }
+    static bool ready = false;
+    if (ready) return p;
+    ready = true;
+    int w = 0, h = 0, c = 0;
+    unsigned char *s = stbi_load_from_memory(LIBRARY_PNG, sizeof(LIBRARY_PNG), &w, &h, &c, 3);
+    for (int i = 0; i < 220 * 220; i++)
+        p[i] = s && w == 220 && h == 220 ? s[i * 3] << 16 | s[i * 3 + 1] << 8 | s[i * 3 + 2] : 0x1c2c55;
+    stbi_image_free(s);
     return p;
 }

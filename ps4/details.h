@@ -39,8 +39,9 @@ static std::string column(sqlite3_stmt *s, int i) {
     return t ? (const char *)t : "";
 }
 static pthread_mutex_t trophyLock = PTHREAD_MUTEX_INITIALIZER; // SQLite is built single-threaded
+static std::atomic<int> trophyGen{1}; // raised when the trophies may have changed
 // in-memory copy of the trophy database, never writes to the file
-static sqlite3 *openTrophyDb(int user) {
+static sqlite3 *readTrophyDb(int user) {
     char path[128];
     snprintf(path, sizeof(path), "/user/home/%08x/trophy/db/trophy_local.db", user);
     uint64_t size = fileSize(path);
@@ -54,6 +55,16 @@ static sqlite3 *openTrophyDb(int user) {
     sqlite3_open(":memory:", &db);
     if (sqlite3_deserialize(db, "main", data, size, size, SQLITE_DESERIALIZE_FREEONCLOSE | SQLITE_DESERIALIZE_READONLY) != SQLITE_OK)
         return sqlite3_close(db), nullptr;
+    return db;
+}
+// kept until the trophies may have changed; the caller holds trophyLock and does not close it
+static sqlite3 *openTrophyDb(int user) {
+    static sqlite3 *db = 0;
+    static int gen = 0, owner = 0;
+    const int now = trophyGen;
+    if (db && gen == now && owner == user) return db;
+    sqlite3_close(db);
+    db = readTrophyDb(user), gen = now, owner = user;
     return db;
 }
 // same tables and columns as Apollo Save Tool reads; the callback gets every trophy of one set (or of all, set < 0)
@@ -89,7 +100,6 @@ static void loadTrophies(Details &d, const ui::Game &g, int user) {
             d.trophies.push_back(t);
         });
     }
-    sqlite3_close(db);
 }
 static Details loadDetails(const ui::Game &g, int user) {
     Details d;
@@ -108,13 +118,15 @@ static Details loadDetails(const ui::Game &g, int user) {
     return d;
 }
 // mode 1: information only, mode 2: trophies only
-static void drawDetails(uint32_t *fb, FT_Face f, const uint32_t *base, const ui::Game &g, const Details &d, int scroll, int mode) {
+static void drawDetails(uint32_t *fb, FT_Face f, const uint32_t *base, const ui::Game &g, const Details &d, int scroll, int mode,
+                        bool loading = false) {
     using namespace ui;
     memcpy(fb, base, W * H * 4);
     rrect(fb, 96, 80, 220, 220, 32, 0x46557a, 255, g.icon);
     text(fb, f, 60, 352, 180, clip(g.name, 48), 0xffffff, 255);
     text(fb, f, 28, 354, 232, g.id, 0xffffff, 160);
     rrect(fb, 96, 340, 1728, 660, 28, 0x000000, 130);
+    if (loading) return (void)text(fb, f, 34, 140, 420, tr("Loading...", "Загрузка..."), 0xffffff, 220);
     if (mode == 1) {
         for (int i = 0; i < (int)d.info.size(); i++) { // two columns
             int x = 144 + i / 3 * 800, y = 420 + i % 3 * 190;
@@ -175,14 +187,9 @@ struct DetailsLoader { // reads details in a thread so the home screen never sta
         l->state = 2;
         return 0;
     }
+    int gen = 0; // trophyGen at the time of the request
     void request(const ui::Game &g, int u) {
-        game = g, game.icon = 0, user = u, state = 1;
-        pthread_t t;
-        pthread_attr_t attr;
-        pthread_attr_init(&attr);
-        pthread_attr_setstacksize(&attr, 1 << 20); // SQLite needs more than the default
-        if (pthread_create(&t, &attr, work, this)) state = 0;
-        else pthread_detach(t);
-        pthread_attr_destroy(&attr);
+        game = g, game.icon = 0, user = u, gen = trophyGen, state = 1;
+        if (!spawn(work, this)) state = 0;
     }
 };

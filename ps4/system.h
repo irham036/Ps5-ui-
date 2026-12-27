@@ -4,7 +4,6 @@
 #include <stdio.h>
 #include <string>
 #include <vector>
-static std::vector<std::string> history; // this app's own notifications
 #include <unistd.h>
 #include <orbis/libkernel.h>
 #include <orbis/UserService.h>
@@ -25,7 +24,6 @@ static void notify(const char *what, unsigned code = 0) { // system pop-up
     OrbisNotificationRequest r = {};
     r.targetId = -1;
     snprintf(r.message, sizeof(r.message), code ? "%s 0x%08X" : "%s", what, code);
-    history.push_back(r.message);
     sceKernelSendNotificationRequest(0, &r, sizeof(r), 0);
 }
 static void *sym(const char *module, const char *name) {

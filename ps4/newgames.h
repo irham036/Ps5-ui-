@@ -34,29 +34,38 @@ static bool externalPresent() {
     if (d) closedir(d);
     return d != 0;
 }
-// titles installed while Orbita is running; only new ones are loaded
-static std::vector<ui::Game> findInstalled(const std::vector<ui::Game> &all) {
-    std::set<std::string> have;
-    for (auto &g : all) have.insert(g.id);
+// titles installed while Orbita is running; only new ones are loaded, in a thread of its own
+struct InstallScan {
+    std::atomic<int> state{0}; // 0 idle, 1 looking, 2 done
+    std::set<std::string> have, apps;
     std::vector<ui::Game> out;
-    const char *places[][2] = {{"/user/app", "/user/appmeta/"}, {"/mnt/ext0/user/app", "/user/appmeta/external/"}};
-    for (auto &place : places) {
-        DIR *d = opendir(place[0]);
-        if (!d) continue;
-        while (dirent *e = readdir(d)) {
-            std::string id = e->d_name, dir = place[1] + id;
-            if (id.size() != 9 || id == APP_ID || have.count(id)) continue;
-            char key[16];
-            snprintf(key, sizeof(key), "TITLE_%02d", g_language);
-            std::string name = g_language >= 0 ? sfoGet(dir + "/param.sfo", key) : "";
-            if (name.empty()) name = sfoGet(dir + "/param.sfo", "TITLE");
-            if (name.empty()) continue; // the system has not written its data yet
-            uint32_t *icon = image(dir + "/icon0.png", 220, 220);
-            if (!icon) continue;
-            out.push_back({id, name, dir, icon});
-            have.insert(id);
+    static void *work(void *arg) {
+        InstallScan *s = (InstallScan *)arg;
+        const char *places[][2] = {{"/user/app", "/user/appmeta/"}, {"/mnt/ext0/user/app", "/user/appmeta/external/"}};
+        for (auto &place : places) {
+            DIR *d = opendir(place[0]);
+            if (!d) continue;
+            while (dirent *e = readdir(d)) {
+                std::string id = e->d_name, dir = place[1] + id;
+                if (id.size() != 9 || id == APP_ID || s->have.count(id)) continue;
+                const std::vector<char> sfo = sfoRead(dir + "/param.sfo");
+                std::string name = titleName(sfo);
+                if (name.empty()) continue; // the system has not written its data yet
+                uint32_t *icon = image(dir + "/icon0.png", 220, 220);
+                if (!icon) continue;
+                s->out.push_back({id, name, dir, icon});
+                if (isApp(id, sfoValue(sfo, "CATEGORY"))) s->apps.insert(id);
+                s->have.insert(id);
+            }
+            closedir(d);
         }
-        closedir(d);
+        s->state = 2;
+        return 0;
     }
-    return out;
-}
+    void start(const std::vector<ui::Game> &all) {
+        have.clear(), apps.clear(), out.clear();
+        for (auto &g : all) have.insert(g.id);
+        state = 1;
+        if (!spawn(work, this)) state = 0;
+    }
+};
