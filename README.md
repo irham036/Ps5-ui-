@@ -76,28 +76,6 @@ The service and autostart files stay on the console. To remove everything, delet
 - the `orbita` line in your HEN's `payloads.ini`;
 - `/data/orbita/` and `/user/data/ifps5_*`.
 
-## Building
-
-**GitHub Actions.** The build runs on every push, manually, or when a release is published. The PKG is uploaded as the `orbita-pkg` artifact and, for releases, attached to the release.
-
-Release tags must look like `2.25` or `v2.25`. The update check reads releases from the repository the package was built in, which must be public.
-
-**Locally (Linux).** You need `clang`, `lld`, `curl`, `libssl1.1` and [OpenOrbis Toolchain v0.5.4](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/tag/v0.5.4).
-
-```bash
-OO_PS4_TOOLCHAIN=/path/to/PS4Toolchain APP_VERSION=2.25 bash ps4/build.sh
-```
-
-Output: `ps4/build/Orbita-2.25.pkg`.
-
-## Credits
-
-- [OpenOrbis](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain): build toolchain.
-- Itemzflow: `jb.prx`.
-- GoldHEN and nexHEN.
-- Apollo Save Tool: trophy database layout.
-- [stb_image](https://github.com/nothings/stb) and [SQLite](https://sqlite.org).
-
 ## License
 
 [GPL-3.0](LICENSE). Third-party components, fonts, sounds and game artwork belong to their respective owners.
