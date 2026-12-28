@@ -688,7 +688,7 @@ int main() {
             }
             if (cross && focus == 4 && !strcmp(hen, "nexHEN")) // page name from nexHEN's source
                 openSettings(user, "pssettings:play?mode=settings&function=nexhen_toolbox");
-            else if (cross && focus == 4) openSettings(user, "psssettings:play?mode=settings&fuction=goldhen_menu"); // GoldHEN is the first item there
+            else if (cross && focus == 4) openSettings(user, "pssettings:play?mode=settings&fuction=goldhen_menu"); // GoldHEN is the first item there
             else if (cross && focus == 5) // this app's own settings
                 rows = {{redirect ? tr("Pin main menu: On", "Зафиксировать главное меню: вкл")
                           : tr("Pin main menu: Off", "Зафиксировать главное меню: выкл"), REDIRECT},
