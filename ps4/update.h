@@ -65,7 +65,7 @@ struct UpdateCheck {
     int ask(std::string &answer) { // 0 on success
         int ctx = context();
         if (ctx < 0) return ctx;
-        const char *url = "https://api.github.com/repos/" UPDATE_REPO "/releases/latest";
+        const char *url = "https://api.github.com/kiabi-design/ps5-ui-/" UPDATE_REPO "/releases/latest";
         verify = 0;
         int tpl = sceHttpCreateTemplate(ctx, "Orbita/" APP_VERSION, ORBIS_HTTP_VERSION_1_1, 1);
         if (tpl < 0) return tpl;
