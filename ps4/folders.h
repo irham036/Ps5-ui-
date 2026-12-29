@@ -85,7 +85,7 @@ static void drawPicker(uint32_t *fb, FT_Face f, const uint32_t *base, const std:
         if (on)
             for (int k = 0; k < 24; k++) // check mark
                 rrect(fb, 148 + k, y + 24 + (k < 8 ? 18 + k : 26 - (k - 8)), 5, 5, 2, 0x10131c, 255);
-        rrect(fb, 210, y + 8, 72, 72, 14, 0x46557a, 255, g.icon);
+        tile(fb, 210, y + 8, 72, 14, g.icon);
         text(fb, f, 32, 310, y + 55, clip(g.name, 48), 0xffffff, 255);
         text(fb, f, 24, 1280, y + 54, apps.count(g.id) ? tr("App", "Приложение") : tr("Game", "Игра"), 0xffffff, 150);
         int other = folderOf(folders, g.id);

@@ -13,6 +13,7 @@
 #include FT_FREETYPE_H
 #include "i18n.h"
 #include "rtl.h"
+#include "shapes.h"
 
 namespace ui {
 const int W = 1920, H = 1080;
@@ -74,6 +75,65 @@ static void rrect(uint32_t *fb, int x, int y, int w, int h, int r, uint32_t c, i
         } else if (right > left) blendRow(line + left, line + left, c, a, right - left);
         for (int i = right; i < i1; i++) corner(i);
     }
+}
+// ---- title icons: the rounded square of the system, or one of the shapes with a frame ----
+static int iconStyle = -1; // chosen in App settings > Icons; -1: as usual
+struct TileStamp {
+    shapes::Stamp s;
+    std::vector<uint32_t> fill, fit; // where in a 220x220 picture every pixel comes from
+};
+static const uint32_t OUTSIDE = ~0u; // fit: around the picture, painted with its corner colour
+static const TileStamp &tileStamp(int shape, int size) {
+    static std::map<int, TileStamp> cache;
+    const int n = size > 110 ? 220 : 110;
+    auto found = cache.find(shape * 1000 + n);
+    if (found != cache.end()) return found->second;
+    TileStamp &t = cache[shape * 1000 + n];
+    t.s = shapes::stamp(shape, n);
+    t.fill.resize((size_t)n * n), t.fit.resize((size_t)n * n);
+    // a folder keeps its four small icons (18..202 of 220) whole
+    // in the narrow shapes the corners may be trimmed a little, so that the four stay readable
+    const float side = fmaxf(t.s.fitSide * 1.04f, t.s.side * 0.64f), fx = t.s.fitX - (side - t.s.fitSide) / 2, fy = t.s.fitY - (side - t.s.fitSide) / 2;
+    auto clip = [](int v) { return v < 0 ? 0 : v > 219 ? 219 : v; };
+    for (int j = 0; j < n; j++)
+        for (int i = 0; i < n; i++) {
+            t.fill[j * n + i] = clip((int)((j + .5f - t.s.y) / t.s.side * 220)) * 220 + clip((int)((i + .5f - t.s.x) / t.s.side * 220));
+            const int u = 14 + (int)floorf((i + .5f - fx) / side * 192), v = 14 + (int)floorf((j + .5f - fy) / side * 192);
+            t.fit[j * n + i] = u < 0 || v < 0 || u > 219 || v > 219 ? OUTSIDE : v * 220 + u;
+        }
+    return t;
+}
+static void shapeTile(uint32_t *fb, int shape, int x, int y, int size, const uint32_t *img, int a, bool whole) {
+    if (a <= 0 || size <= 0) return;
+    const TileStamp &t = tileStamp(shape, size);
+    const int n = t.s.n;
+    const std::vector<uint32_t> &from = whole ? t.fit : t.fill;
+    for (int j = y < 0 ? -y : 0; j < size && y + j < H; j++) {
+        const int row = j * n / size * n;
+        for (int i = x < 0 ? -x : 0; i < size && x + i < W; i++) {
+            const int at = row + i * n / size, cover = t.s.cover[at];
+            if (!cover) continue;
+            uint32_t c = t.s.frame[at];
+            if (const int art = t.s.art[at]) {
+                const uint32_t p = !img ? 0x46557a : from[at] == OUTSIDE ? img[0] : img[from[at]];
+                c = art == 255 ? p : mix(c, p, art);
+            }
+            put(fb, x + i, y + j, c, cover * a / 255);
+        }
+    }
+}
+// folders and the library are pictures with an empty border: nothing of them may be cut off
+static bool wholeIcon(const std::string &id) { return id.size() > 1 && id[1] == ':'; }
+static void tile(uint32_t *fb, int x, int y, int size, int radius, const uint32_t *img, int a = 255, bool whole = false) {
+    if (iconStyle < 0) rrect(fb, x, y, size, size, radius, 0x46557a, a, img);
+    else shapeTile(fb, iconStyle, x, y, size, img, a, whole);
+}
+// the white edge around the selected title
+static void tileGlow(uint32_t *fb, int x, int y, int size, int radius, int a, int style) {
+    if (style < 0) return rrect(fb, x, y, size, size, radius, 0xffffff, a);
+    const TileStamp &t = tileStamp(style, size);
+    for (int j = 0; j < size; j++)
+        for (int i = 0; i < size; i++) put(fb, x + i, y + j, 0xffffff, t.s.cover[j * t.s.n / size * t.s.n + i * t.s.n / size] * a / 255);
 }
 // letters are rendered by FreeType once and kept
 struct Glyph { int left, top, w, h, advance; std::vector<uint8_t> a; };
@@ -286,8 +346,8 @@ static void draw(uint32_t *fb, FT_Face f, const std::vector<Game> &games, const 
         float rel = i - pos, d = rel < 0 ? -rel : rel, k = d < 1 ? 1 - d : 0;
         int s = 128 + (int)(92 * k), px = 248 + (int)(rel * 152) + (rel > 0 ? (int)(92 * (rel < 1 ? rel : 1)) : 0);
         if (px < -s || px > W) continue;
-        if (k > 0.5f) rrect(fb, px - 6, 154, s + 12, s + 12, 34, 0xffffff, (int)(255 * k));
-        rrect(fb, px, 160, s, s, 28, 0x46557a, 255, games[i].icon);
+        if (k > 0.5f) tileGlow(fb, px - 6, 154, s + 12, 34, (int)(255 * k), iconStyle);
+        tile(fb, px, 160, s, 28, games[i].icon, 255, wholeIcon(games[i].id));
         if (running.count(games[i].id)) { // green dot: this app is open
             rrect(fb, px + s - 30, 154, 36, 36, 18, 0xffffff, 255);
             rrect(fb, px + s - 25, 159, 26, 26, 13, 0x2ecc71, 255);

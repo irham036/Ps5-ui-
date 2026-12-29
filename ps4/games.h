@@ -59,6 +59,7 @@ static bool spawn(void *(*work)(void *), void *arg) {
     pthread_attr_destroy(&attr);
     return ok;
 }
+#include "iconfiles.h" // uses stb_image and spawn()
 // nearest-neighbour load into a w*h XRGB buffer, NULL if missing
 static uint32_t *image(const std::string &path, int w, int h) {
     int iw, ih, c;
@@ -108,7 +109,7 @@ struct ScanJob {
             const std::vector<char> sfo = sfoRead(g.meta + "/param.sfo");
             g.name = titleName(sfo);
             if (g.name.empty()) g.name = g.id;
-            g.icon = image(g.meta + "/icon0.png", 220, 220);
+            g.icon = image(iconfiles::original(g.meta), 220, 220);
             job->app[i] = isApp(g.id, sfoValue(sfo, "CATEGORY"));
         }
         return 0;

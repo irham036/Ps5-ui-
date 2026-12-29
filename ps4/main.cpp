@@ -26,6 +26,7 @@
 #include "pads.h"
 #include "autorun.h"
 #include "playtime.h"
+#include "iconpage.h"
 
 std::stringstream debugLogStream; // used by the SDK graphics code
 
@@ -63,7 +64,7 @@ struct PinJob {
 
 // menu actions
 enum Act { CANCEL, CLOSE_APP, INFO, RENAME, DELETE, DELETE_YES, NEW_FOLDER, PICK, RENAME_FOLDER, DELETE_FOLDER, DELETE_FOLDER_YES,
-           TAKE_OUT, FAVORITE, UNFAVORITE, PATCHES, REDIRECT, PS4_SETTINGS, REST, OFF, RESTART, OFF_YES, RESTART_YES, SOUND, THEMES, AUTOSTART, IMPORT_FOLDERS, APP_SETTINGS, LIMIT, UPDATE };
+           TAKE_OUT, FAVORITE, UNFAVORITE, PATCHES, REDIRECT, PS4_SETTINGS, REST, OFF, RESTART, OFF_YES, RESTART_YES, SOUND, THEMES, AUTOSTART, IMPORT_FOLDERS, APP_SETTINGS, LIMIT, ICONS, UPDATE };
 typedef std::vector<std::pair<std::string, Act>> Menu;
 
 static bool isFolder(const std::string &id) { return !id.compare(0, 2, "F:"); }
@@ -94,6 +95,7 @@ int main() {
     std::set<std::string> apps;       // ids in "all" that are apps, not games
     std::vector<Folder> folders;     // read after the jailbreak: /user is closed until then
     Favorites favorites;     // shown on the arc (focus 12)
+    static IconPage icons;
     std::vector<int> counts;          // per tile: -1, or the number of items in a folder
     int tab = 0, opened = -1;         // index of the open folder
     bool limited = false;             // the home row shows HOME_TILES at most
@@ -103,6 +105,7 @@ int main() {
     bool root = jailbreak();
     if (root) consoleLanguage(); // before titles and menus are read
     if (root) sfx::loadSetting();
+    if (root) icons.load();
     if (root) step("start: access ok");
     std::set<std::string> running, found; // open apps; "found" is the check in progress
     std::map<std::string, int> open;
@@ -125,7 +128,7 @@ int main() {
     std::string status = !root ? tr("Jailbreak failed: enable GoldHEN and restart the app",
                                     "Нет доступа: включите GoldHEN и перезапустите приложение")
                                : "";
-    int page = 0; // 0 home, 1 information, 2 trophies, 3 all games, 4 one game from that list, 5 theme, 6 library, 7 update
+    int page = 0; // 0 home, 1 information, 2 trophies, 3 all games, 4 one game from that list, 5 theme, 6 library, 7 update, 8 icons
     int libRow = 0, libTop = 0;
     Details libDetails;
     ui::Game libGame = {"", "", "", 0};
@@ -166,6 +169,7 @@ int main() {
     static PinJob pin;
     static InstallScan installs;
     static ThemeJob themeJob;
+    static iconfiles::Job iconJob;
     uint64_t touched = 0;    // last time a button was held
     int focus = 0, item = -1; // item >= 0: menu is open
     Menu rows;
@@ -349,15 +353,17 @@ int main() {
             // holding left/right keeps scrolling until the end of the row
             static uint64_t repeat = 0;
             unsigned arrows = picking || patching || page ? ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN : ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT;
-            if (page == 5 || page == 6) arrows = ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT;
+            if (page == 5 || page == 6 || page == 8) arrows = ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT;
             if (offer && !page && item < 0 && !picking && !patching) arrows = ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN;
             unsigned held = d.buttons & arrows;
             if (down & held) repeat = sceKernelGetProcessTime() + 350000;
             else if (held && sceKernelGetProcessTime() >= repeat) down |= held, repeat = sceKernelGetProcessTime() + 100000;
             const unsigned pressed = down;
-            auto where = [&] { return std::vector<int>{focus, sel, favSel, tab, scroll, pickRow, patchRow, libRow, gallery.row, lib.cell, lib.section, lib.zone, lib.row}; };
+            if (iconJob.state != 0) down = 0; // icon files are being written
+            auto where = [&] { return std::vector<int>{focus, sel, favSel, tab, scroll, pickRow, patchRow, libRow, gallery.row, lib.cell, lib.section, lib.zone, lib.row,
+                                                         icons.cursor, icons.zone, icons.row, icons.preview}; };
             const std::vector<int> wasAt = where();
-            const int wasItem = item, wasFocus = focus, wasFolder = opened;
+            const int wasItem = item, wasFocus = focus, wasFolder = opened, wasIconMenu = icons.menu;
             const int wasScreen = picking || patching ? 1 : page == 4 ? 2 : page ? 1 : 0; // depth
             if (offer && !page && item < 0 && !picking && !patching) { // the pop-up owns the pad
                 if (down & ORBIS_PAD_BUTTON_CROSS) {
@@ -404,6 +410,27 @@ int main() {
                     dirty = 2;
                 }
                 if (down & ORBIS_PAD_BUTTON_CIRCLE) patching = false, dirty = 2;
+                down = 0;
+            }
+            if (page == 8) { // icon shapes
+                const IconPage::Action act = icons.input(down);
+                if (act == IconPage::LEAVE) page = 0;
+                else if (act == IconPage::APPLY_ORBITA || act == IconPage::APPLY_ALL) {
+                    ui::iconStyle = icons.preview;
+                    if (act == IconPage::APPLY_ALL) {
+                        icons.system = icons.preview;
+                        std::vector<std::string> metas = {ICON_META APP_ID}; // Orbita's own tile too
+                        for (auto &g : all)
+                            if (g.icon) metas.push_back(g.meta);
+                        iconJob.start(icons.system, metas);
+                    } else icons.status = tr("Applied in Orbita", "Применено в Orbita");
+                    if (!icons.save()) icons.status = tr("Could not save the setting", "Не удалось сохранить настройку");
+                } else if (act == IconPage::RESET) {
+                    ui::iconStyle = icons.preview = -1;
+                    icons.save();
+                    iconJob.start(-1, {}); // the PS4 menu is noted as usual when every file is back
+                }
+                if (down) dirty = 2;
                 down = 0;
             }
             if (page == 5) { // theme pictures
@@ -514,6 +541,7 @@ int main() {
                     else if (pick == RESTART_YES) power(POWER_RESTART);
                     else if (pick == PS4_SETTINGS) openSettings(user);
                     else if (pick == THEMES) gallery.open(), page = 5;
+                    else if (pick == ICONS) icons.open(all, folders), page = 8;
                     else if (pick == APP_SETTINGS || pick == LIMIT) {
                         if (pick == LIMIT) {
                             if (limited) unlink(HOME_LIMIT);
@@ -523,9 +551,7 @@ int main() {
                         }
                         rows = {{limited ? tr("Limit home screen to 12: On", "Ограничить до 12 на главном: вкл")
                                          : tr("Limit home screen to 12: Off", "Ограничить до 12 на главном: выкл"), LIMIT},
-                                // diagnostics for a wrong interface language
-                                {"Language: app " + std::to_string(g_apiLanguage) + ", console " +
-                                     std::to_string(g_consoleLanguage), CANCEL},
+                                {tr("Icons", "Иконки"), ICONS},
                                 {tr("Close", "Закрыть"), CANCEL}};
                         item = 0;
                     }
@@ -722,7 +748,7 @@ int main() {
             }
             if (cross && focus == 4 && !strcmp(hen, "nexHEN")) // page name from nexHEN's source
                 openSettings(user, "pssettings:play?mode=settings&function=nexhen_toolbox");
-            else if (cross && focus == 4) openSettings(user, "pssettings:play?mode=settings&function=goldhen_menu"); // GoldHEN is the first item there
+            else if (cross && focus == 4) openSettings(user, "pssettings:play?mode=settings&fuction=goldhen_menu"); // GoldHEN is the first item there
             else if (cross && focus == 5) // this app's own settings
                 rows = {{redirect ? tr("Pin main menu: On", "Зафиксировать главное меню: вкл")
                           : tr("Pin main menu: Off", "Зафиксировать главное меню: выкл"), REDIRECT},
@@ -788,6 +814,8 @@ int main() {
                 if (pressed & ORBIS_PAD_BUTTON_CIRCLE) sfx::play(sfx::PROMPT_BACK);
                 else if (item >= 0 && item != wasItem && !ok) sfx::play(sfx::NAV);
             } else if (item >= 0) sfx::play(sfx::PROMPT);
+            else if (icons.menu != wasIconMenu)
+                sfx::play(pressed & ORBIS_PAD_BUTTON_CIRCLE ? sfx::PROMPT_BACK : ok ? sfx::PROMPT_ENTER : sfx::PROMPT);
             else if (screen != wasScreen) sfx::play(screen > wasScreen || ok ? sfx::ENTER : sfx::BACK);
             else if (opened != wasFolder) sfx::play(opened >= 0 ? sfx::ENTER : sfx::BACK);
             else if ((focus == 11) != (wasFocus == 11)) sfx::play(focus == 11 ? sfx::WIDGETS_ON : sfx::WIDGETS_OFF);
@@ -918,6 +946,20 @@ int main() {
             if (!release.newer || page == 7) offer = false; // already looking at it
             update.state = 0, dirty = 2;
         }
+        if (iconJob.state != 0) { // progress of the icon files
+            if (iconJob.state == 2) {
+                const bool restored = iconJob.shape < 0;
+                if (restored && !iconJob.failed) icons.system = -1, icons.save();
+                icons.status = iconJob.failed
+                    ? std::string(tr("Could not change some titles: ", "Не удалось изменить: ")) + std::to_string(iconJob.failed) + " / " + std::to_string(iconJob.total)
+                    : restored ? std::string(tr("Usual icons restored", "Обычные иконки возвращены"))
+                               : std::string(tr("Done. Restart the console if the PS4 menu has not changed", "Готово. Если меню PS4 не изменилось, перезагрузите консоль"));
+                notify(icons.status.c_str());
+                status = icons.status;
+                iconJob.state = 0;
+            }
+            dirty = 2;
+        }
         if (totalsLoader.state == 2) totals = totalsLoader.out, totalsReady = true, totalsLoader.state = 0, dirty = 2;
         if (dash != (focus == 11)) { // 0.3 s up or down
             dash += (focus == 11 ? dt : -dt) / 0.3f;
@@ -970,6 +1012,7 @@ int main() {
             drawPicker(fb, face, base, folders[pickFolder].name, all, apps, folders, pickFolder, chosen, pickRow, pickTop);
         else if (patching) drawPatches(fb, face, base, patchGame, patchVersion, patches, patchRow, patchError);
         else if (page == 5) drawGallery(fb, face, base, gallery);
+        else if (page == 8) icons.draw(fb, face, base);
         else if (page == 6) lib.draw(fb, face, base, all, apps, running, status);
         else if (page == 7)
             drawUpdate(fb, face, base, release, download.state, download.percent, download.error, download.version, notesScroll, download.cancel);
@@ -1009,6 +1052,7 @@ int main() {
             else ui::panel(fb, face, base, labels, item, powerMenu ? 1300 : focus == 12 ? 700 : 500, powerMenu ? 130 : menuAtDots || focus == 12 ? below : 160);
         }
         if (offer && !page && item < 0 && !picking && !patching) drawOffer(fb, face, release, offerScroll);
+        if (iconJob.state != 0) drawIconJob(fb, face, base, iconJob);
         uint32_t *screen = (uint32_t *)scene->frameBuffers[scene->activeFrameBufferIdx];
         if (((uintptr_t)screen & 15) == 0) { // past the cache: the video memory is only written
             const __m128i alpha = _mm_set1_epi32((int)0x80000000);

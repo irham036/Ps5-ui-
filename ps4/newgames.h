@@ -51,7 +51,7 @@ struct InstallScan {
                 const std::vector<char> sfo = sfoRead(dir + "/param.sfo");
                 std::string name = titleName(sfo);
                 if (name.empty()) continue; // the system has not written its data yet
-                uint32_t *icon = image(dir + "/icon0.png", 220, 220);
+                uint32_t *icon = image(iconfiles::original(dir), 220, 220);
                 if (!icon) continue;
                 s->out.push_back({id, name, dir, icon});
                 if (isApp(id, sfoValue(sfo, "CATEGORY"))) s->apps.insert(id);

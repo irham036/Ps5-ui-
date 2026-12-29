@@ -147,8 +147,8 @@ struct Library {
         for (int i = top * 6; i < (int)list.size() && i < top * 6 + 18; i++) {
             const Game &g = *list[i];
             int cx = 520 + (i % 6) * 220, y = 200 + (i / 6 - top) * 260;
-            if (i == cell && zone == 1) rrect(fb, cx - 6, y - 6, 212, 212, 30, 0xffffff, 255);
-            rrect(fb, cx, y, 200, 200, 24, 0x46557a, 255, g.icon);
+            if (i == cell && zone == 1) tileGlow(fb, cx - 6, y - 6, 212, 30, 255, iconStyle);
+            tile(fb, cx, y, 200, 24, g.icon);
             if (running.count(g.id)) rrect(fb, cx + 170, y + 4, 24, 24, 12, 0x2ecc71, 255);
             text(fb, f, 24, cx, y + 236, clip(g.name, 13), 0xffffff, i == cell && zone == 1 ? 255 : 170);
         }

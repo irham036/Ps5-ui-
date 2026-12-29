@@ -118,7 +118,7 @@ static void drawPatches(uint32_t *fb, FT_Face f, const uint32_t *base, const ui:
         bool sel = i == row;
         int h = sel ? 170 : 92;
         if (sel) rrect(fb, 310, y, 1300, h - 6, 14, 0xffffff, 50);
-        rrect(fb, 330, y + 14, 60, 60, 12, 0x46557a, 255, g.icon);
+        tile(fb, 330, y + 14, 60, 12, g.icon);
         text(fb, f, 32, 420, y + 52, clip(x.name, 62), 0xffffff, 255);
         if (sel) {
             text(fb, f, 24, 420, y + 96, clip(x.note, 90), 0xffffff, 200);

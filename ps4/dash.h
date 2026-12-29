@@ -102,8 +102,11 @@ static void drawLibrary(uint32_t *fb, FT_Face f, const uint32_t *base, const Tot
         const uint32_t *icon = 0;
         for (auto &g : all)
             if (g.id == s.game) icon = g.icon;
-        rrect(fb, 132, y + 13, 80, 80, 14, 0x46557a, 255, icon);
-        if (!icon) art::draw(fb, art::CUP, 142, y + 23, 60, 255);
+        if (icon) tile(fb, 132, y + 13, 80, 14, icon);
+        else {
+            rrect(fb, 132, y + 13, 80, 80, 14, 0x46557a, 255);
+            art::draw(fb, art::CUP, 142, y + 23, 60, 255);
+        }
         text(fb, f, 32, 236, y + 46, clip(s.name, 44), 0xffffff, 255);
         std::string count = std::to_string(s.earned) + " / " + std::to_string(total) + "   " + std::to_string(s.earned * 100 / total) + "%";
         text(fb, f, 24, 236, y + 84, count, 0xffffff, 160);
