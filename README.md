@@ -27,6 +27,13 @@ A PS5-style home screen for jailbroken PlayStation 4 consoles. It launches games
 | Trophies | GoldHEN patches |
 |---|---|
 | ![Trophies](docs/screenshots/trophies.jpg) | ![Patches](docs/screenshots/patches.jpg) |
+<div align="center">
+
+| Favorites |
+| :---: |
+| <img src="docs/screenshots/home.jpg" width="260"> |
+
+</div>
 
 ## Requirements
 
