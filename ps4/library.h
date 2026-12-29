@@ -24,7 +24,7 @@ struct Library {
     static std::string key(const std::string &s) { // ignores case, both Latin and Cyrillic
         std::string out;
         for (size_t p = 0; p < s.size();) {
-            unsigned c = ui::next(s, p);
+            unsigned c = rtl::utf8(s, p);
             if (c >= 'A' && c <= 'Z') c += 32;
             else if (c >= 0x410 && c <= 0x42f) c += 32;
             else if (c == 0x401 || c == 0x451) c = 0x435;
@@ -155,11 +155,11 @@ struct Library {
         if (zone == 3) {
             std::vector<std::string> rows;
             for (int i = 0; i < 4; i++) rows.push_back(sortName(i));
-            panel(fb, f, rows, row, 1300, 165);
+            panel(fb, f, base, rows, row, 1300, 165);
         }
         if (zone == 4) {
             rrect(fb, 0, 0, W, H, 0, 0x000000, 150);
-            rrect(fb, 560, 370, 800, 320, 32, 0x10162a, 255);
+            menuCard(fb, base, 560, 370, 800, 320, 32);
             centered(fb, f, 40, 960, 450, running.count(ask) ? tr("Return to it?", "Вернуться?") : tr("Start?", "Запустить?"), 0xffffff, 255);
             centered(fb, f, 30, 960, 515, clip(askName, 40), 0xffffff, 190);
             for (int i = 0; i < 2; i++) {

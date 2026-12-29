@@ -155,10 +155,10 @@ static void drawDash(uint32_t *fb, FT_Face f, const Totals &d, bool ready, int p
     using namespace ui;
     float e = t * t * (3 - 2 * t);
     int y = 560 + (int)((1 - e) * (H - 560)), a = (int)(255 * e);
-    for (int i = 0; i < 3; i++) rrect(fb, 96 + i * 584, y, 560, 340, 28, 0x0d1220, a * 225 / 255);
+    for (int i = 0; i < 3; i++) rrect(fb, 96 + i * 584, y, 560, 340, 28, 0x000000, a * 130 / 255);
     // trophies: the card that can be opened, so it carries the selection
     rrect(fb, 92, y - 4, 568, 348, 32, 0xffffff, a);
-    rrect(fb, 96, y, 560, 340, 28, 0x0d1220, a);
+    rrect(fb, 96, y, 560, 340, 28, 0x000000, a * 130 / 255);
     art::draw(fb, art::CUP, 122, y + 30, 46, a);
     text(fb, f, 32, 184, y + 63, tr("Trophies", "Трофеи"), 0xffffff, a);
     if (!ready) text(fb, f, 26, 128, y + 140, tr("Loading...", "Загрузка..."), 0xffffff, a * 2 / 3);
@@ -215,7 +215,7 @@ static void drawPlayTime(uint32_t *fb, FT_Face f, const std::string &name, long 
     using namespace ui;
     float e = t * t * (3 - 2 * t);
     int y = 920 + (int)((1 - e) * (H - 560)), a = (int)(255 * e);
-    rrect(fb, 96, y, 1728, 120, 28, 0x0d1220, a * 225 / 255);
+    rrect(fb, 96, y, 1728, 120, 28, 0x000000, a * 130 / 255);
     text(fb, f, 32, 128, y + 50, tr("Play time", "Игровое время"), 0xffffff, a);
     std::string line = name.empty() ? std::string(tr("Select a game", "Выберите игру")) : clip(name, 60);
     text(fb, f, 24, 128, y + 92, line, 0xffffff, a * 2 / 3);

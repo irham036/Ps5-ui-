@@ -21,6 +21,7 @@
 #include "hen.h"
 #include "clock.h"
 #include "update.h"
+#include "updatepage.h"
 #include "favorites.h"
 #include "pads.h"
 #include "autorun.h"
@@ -62,7 +63,7 @@ struct PinJob {
 
 // menu actions
 enum Act { CANCEL, CLOSE_APP, INFO, RENAME, DELETE, DELETE_YES, NEW_FOLDER, PICK, RENAME_FOLDER, DELETE_FOLDER, DELETE_FOLDER_YES,
-           TAKE_OUT, FAVORITE, UNFAVORITE, PATCHES, REDIRECT, PS4_SETTINGS, REST, OFF, RESTART, OFF_YES, RESTART_YES, SOUND, THEMES, AUTOSTART, IMPORT_FOLDERS, APP_SETTINGS, LIMIT };
+           TAKE_OUT, FAVORITE, UNFAVORITE, PATCHES, REDIRECT, PS4_SETTINGS, REST, OFF, RESTART, OFF_YES, RESTART_YES, SOUND, THEMES, AUTOSTART, IMPORT_FOLDERS, APP_SETTINGS, LIMIT, UPDATE };
 typedef std::vector<std::pair<std::string, Act>> Menu;
 
 static bool isFolder(const std::string &id) { return !id.compare(0, 2, "F:"); }
@@ -100,6 +101,7 @@ int main() {
     art::load("/app0/assets/trophies/"); // before the jailbreak changes what /app0 means
     sfx::start("/app0/assets/sounds/");
     bool root = jailbreak();
+    if (root) consoleLanguage(); // before titles and menus are read
     if (root) sfx::loadSetting();
     if (root) step("start: access ok");
     std::set<std::string> running, found; // open apps; "found" is the check in progress
@@ -123,7 +125,7 @@ int main() {
     std::string status = !root ? tr("Jailbreak failed: enable GoldHEN and restart the app",
                                     "Нет доступа: включите GoldHEN и перезапустите приложение")
                                : "";
-    int page = 0; // 0 home, 1 information, 2 trophies, 3 all games, 4 one game from that list
+    int page = 0; // 0 home, 1 information, 2 trophies, 3 all games, 4 one game from that list, 5 theme, 6 library, 7 update
     int libRow = 0, libTop = 0;
     Details libDetails;
     ui::Game libGame = {"", "", "", 0};
@@ -141,6 +143,12 @@ int main() {
     static UpdateCheck update;
     std::string updateInfo; // line in the settings menu
     uint64_t updateAt = 0;  // when to ask GitHub next
+    static UpdateDownload download;
+    UpdateView release;
+    int notesScroll = 0, downloadWas = 0, percentWas = 0;
+    std::string offered; // the version the pop-up was already shown for, once per start
+    bool offer = false;  // the pop-up waits for, or is on, the home screen
+    int offerScroll = 0;
     bool patching = false; // GoldHEN patch menu
     std::vector<Patch> patches;
     int patchRow = 0;
@@ -342,6 +350,7 @@ int main() {
             static uint64_t repeat = 0;
             unsigned arrows = picking || patching || page ? ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN : ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT;
             if (page == 5 || page == 6) arrows = ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT;
+            if (offer && !page && item < 0 && !picking && !patching) arrows = ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN;
             unsigned held = d.buttons & arrows;
             if (down & held) repeat = sceKernelGetProcessTime() + 350000;
             else if (held && sceKernelGetProcessTime() >= repeat) down |= held, repeat = sceKernelGetProcessTime() + 100000;
@@ -350,6 +359,15 @@ int main() {
             const std::vector<int> wasAt = where();
             const int wasItem = item, wasFocus = focus, wasFolder = opened;
             const int wasScreen = picking || patching ? 1 : page == 4 ? 2 : page ? 1 : 0; // depth
+            if (offer && !page && item < 0 && !picking && !patching) { // the pop-up owns the pad
+                if (down & ORBIS_PAD_BUTTON_CROSS) {
+                    offer = false, page = 7, notesScroll = 0, dirty = 2;
+                    if (download.state != 1 && download.state != 2) download.start(release.url, release.sha, release.latest);
+                } else if (down & ORBIS_PAD_BUTTON_CIRCLE) offer = false, dirty = 2;
+                if ((down & ORBIS_PAD_BUTTON_UP) && offerScroll > 0) offerScroll--, dirty = 2;
+                if (down & ORBIS_PAD_BUTTON_DOWN) offerScroll++, dirty = 2; // limited when drawing
+                down = 0;
+            }
             if (picking) { // choosing what goes into a folder
                 int n = all.size();
                 if ((down & ORBIS_PAD_BUTTON_UP) && pickRow > 0) pickRow--, dirty = 2;
@@ -445,6 +463,17 @@ int main() {
                 if (down & ORBIS_PAD_BUTTON_CIRCLE) page = 0, dirty = 2;
                 down = 0;
             }
+            if (page == 7) { // update: scroll the release text, download, leave
+                if ((down & ORBIS_PAD_BUTTON_UP) && notesScroll > 0) notesScroll--, dirty = 2;
+                if (down & ORBIS_PAD_BUTTON_DOWN) notesScroll++, dirty = 2; // limited when drawing
+                if ((down & ORBIS_PAD_BUTTON_CROSS) && release.newer && !release.url.empty() && download.state != 1 && download.state != 2) {
+                    notesScroll = 0, dirty = 2;
+                    download.start(release.url, release.sha, release.latest);
+                }
+                if ((down & ORBIS_PAD_BUTTON_SQUARE) && download.state == 1) download.cancel = true, dirty = 2;
+                if (down & ORBIS_PAD_BUTTON_CIRCLE) page = 0, dirty = 2;
+                down = 0;
+            }
             if (page && page != 6) { // information or trophies of one game
                 int count = page == 4 ? libDetails.trophies.size()
                             : page == 2 && cache.count(detailsId) ? cache[detailsId].trophies.size() : 0;
@@ -469,7 +498,9 @@ int main() {
                     const ui::Game *chosenGame = t >= 0 ? &games[t] : 0; // in the library it may have no tile
                     for (auto &g : all)
                         if (!chosenGame && g.id == target) chosenGame = &g;
-                    if (pick == REST) power(POWER_REST);
+                    if (pick == UPDATE) { // ask again, so edits of the release text show up
+                        page = 7, notesScroll = 0, updateAt = 0;
+                    } else if (pick == REST) power(POWER_REST);
                     else if (pick == OFF) {
                         rows = {{tr("No, cancel", "Нет, отмена"), CANCEL},
                                 {tr("Yes, turn off the console", "Да, выключить консоль"), OFF_YES}};
@@ -492,6 +523,9 @@ int main() {
                         }
                         rows = {{limited ? tr("Limit home screen to 12: On", "Ограничить до 12 на главном: вкл")
                                          : tr("Limit home screen to 12: Off", "Ограничить до 12 на главном: выкл"), LIMIT},
+                                // diagnostics for a wrong interface language
+                                {"Language: app " + std::to_string(g_apiLanguage) + ", console " +
+                                     std::to_string(g_consoleLanguage), CANCEL},
                                 {tr("Close", "Закрыть"), CANCEL}};
                         item = 0;
                     }
@@ -699,7 +733,7 @@ int main() {
                         {tr("App settings", "Настройки приложений"), APP_SETTINGS},
                         {tr("Import PS4 folders", "Перенести папки с PS4"), IMPORT_FOLDERS},
                         {tr("PS4 settings", "Настройки PS4"), PS4_SETTINGS},
-                        {std::string(tr("Orbita ", "Орбита ")) + APP_VERSION + (updateInfo.empty() ? "" : ": " + updateInfo), CANCEL},
+                        {std::string(tr("Orbita ", "Орбита ")) + APP_VERSION + (updateInfo.empty() ? "" : ": " + updateInfo), UPDATE},
                         {tr("Close", "Закрыть"), CANCEL}},
                 item = 0, powerMenu = true, dirty = 2;
             else if (cross && focus == 6)
@@ -859,18 +893,29 @@ int main() {
             updateAt = time + 6ull * 3600 * 1000000;
             update.start();
         }
+        release.checking = update.state == 1;
+        if (download.state != downloadWas || download.percent != percentWas) {
+            if (download.state == 2 && downloadWas != 2)
+                notify(tr("Orbita update downloaded. Install it from GoldHEN Package Installer",
+                          "Обновление Орбиты скачано. Установите через Package Installer в GoldHEN"));
+            downloadWas = download.state, percentWas = download.percent, dirty = 2;
+        }
         if (update.state == 2) {
+            release.checking = false, release.failed = "";
+            release.latest = update.latest, release.notes = update.notes, release.url = update.url, release.sha = update.sha;
+            release.newer = update.newer();
             if (update.latest.empty()) {
                 char code[32];
                 snprintf(code, sizeof(code), "0x%X / %X", (unsigned)update.error, (unsigned)update.verify);
                 updateInfo = std::string(tr("update check failed ", "обновления не проверены ")) + code;
+                release.failed = code;
             } else if (update.newer()) {
                 updateInfo = tr("new version ", "доступна версия ") + update.latest;
                 status = std::string(tr("Update available: version ", "Доступно обновление: версия ")) + update.latest +
-                         "  (github.com/" UPDATE_REPO "/releases)";
-                if (firstTimeToday(update.latest, ui::clockDate))
-                    notify((std::string(tr("A new version of Orbita is available: ", "Доступна новая версия Орбиты: ")) + update.latest).c_str());
+                         tr("  (Settings, then Orbita)", "  (Настройки, затем Орбита)");
+                if (offered != update.latest && !release.url.empty()) offered = update.latest, offer = true, offerScroll = 0;
             } else updateInfo = tr("latest version", "последняя версия");
+            if (!release.newer || page == 7) offer = false; // already looking at it
             update.state = 0, dirty = 2;
         }
         if (totalsLoader.state == 2) totals = totalsLoader.out, totalsReady = true, totalsLoader.state = 0, dirty = 2;
@@ -926,6 +971,8 @@ int main() {
         else if (patching) drawPatches(fb, face, base, patchGame, patchVersion, patches, patchRow, patchError);
         else if (page == 5) drawGallery(fb, face, base, gallery);
         else if (page == 6) lib.draw(fb, face, base, all, apps, running, status);
+        else if (page == 7)
+            drawUpdate(fb, face, base, release, download.state, download.percent, download.error, download.version, notesScroll, download.cancel);
         else if (page == 3) drawLibrary(fb, face, base, totals, all, libRow, libTop);
         else if (page == 4) drawDetails(fb, face, base, libGame, libDetails, scroll, 2);
         else if (page) {
@@ -958,9 +1005,10 @@ int main() {
             int below = (focus == 12 ? 750 : 880) - (80 + 70 * (int)rows.size()); // above the arc, beside "..." or the tile
             if (below < 20) below = 20;
             if (page == 6)
-                ui::panel(fb, face, labels, item, 720 + lib.cell % 6 * 220, 180);
-            else ui::panel(fb, face, labels, item, powerMenu ? 1300 : focus == 12 ? 700 : 500, powerMenu ? 130 : menuAtDots || focus == 12 ? below : 160);
+                ui::panel(fb, face, base, labels, item, 720 + lib.cell % 6 * 220, 180);
+            else ui::panel(fb, face, base, labels, item, powerMenu ? 1300 : focus == 12 ? 700 : 500, powerMenu ? 130 : menuAtDots || focus == 12 ? below : 160);
         }
+        if (offer && !page && item < 0 && !picking && !patching) drawOffer(fb, face, release, offerScroll);
         uint32_t *screen = (uint32_t *)scene->frameBuffers[scene->activeFrameBufferIdx];
         if (((uintptr_t)screen & 15) == 0) { // past the cache: the video memory is only written
             const __m128i alpha = _mm_set1_epi32((int)0x80000000);

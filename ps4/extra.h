@@ -44,10 +44,43 @@ static void openSettings(int user, const char *uri = "pssettings:play?mode=setti
     int r = run(uri, &p);
     if (r < 0) notify(tr("Settings error", "Ошибка настроек"), r);
 }
-// signals to SceSysCore (pid 1), the way Itemzflow does it: needs the jailbreak
-enum { POWER_REST = 1, POWER_RESTART = 30, POWER_OFF = 31 };
-static void power(int signal) {
-    if (kill(1, signal)) notify(tr("Power error", "Ошибка питания"), errno);
+// Power actions, all need the jailbreak. The two libraries are inside libSceSystemService, like LncUtil.
+extern "C" int sceShellCoreUtilRequestShutdown(int mode); // 2: rest mode
+extern "C" int sceSystemStateMgrEnterStandby(int);
+extern "C" int sceSystemStateMgrTurnOff(void);
+extern "C" int sceSystemStateMgrReboot(void);
+static long syscall3(long number, long a, long b, long c) { // -1 on error
+    unsigned char failed;
+    register long rdx asm("rdx") = c;
+    asm volatile("syscall; setc %1" : "+a"(number), "=q"(failed), "+r"(rdx) : "D"(a), "S"(b)
+                 : "rcx", "r8", "r9", "r10", "r11", "memory");
+    return failed ? -1 : number;
+}
+// SysCore (pid 1) reads how to go down from the event flag SceSysCoreReboot (FreeBSD reboot flags:
+// 0 restart, 0x4000 power off), then SIGUSR1 starts it. A signal alone is not enough.
+static bool coreShutdown(long how) {
+    long flag = syscall3(540, (long)"SceSysCoreReboot", 0, 0); // evf_open
+    if (flag < 0) return false;
+    bool set = syscall3(546, flag, how, 0) >= 0; // evf_cancel: replaces the pattern
+    syscall3(541, flag, 0, 0);                   // evf_close
+    return set && !kill(1, 30);
+}
+enum { POWER_REST, POWER_RESTART, POWER_OFF };
+static void power(int what) {
+    int r = 0;
+    if (what == POWER_REST) {
+        r = sceShellCoreUtilRequestShutdown(2);
+        if (r < 0) r = sceSystemStateMgrEnterStandby(0);
+    } else {
+        sync();
+        if (what == POWER_OFF) {
+            if (!coreShutdown(0x4000)) r = sceSystemStateMgrTurnOff();
+        } else {
+            r = sceSystemStateMgrReboot();
+            if (r < 0 && coreShutdown(0)) r = 0;
+        }
+    }
+    if (r < 0) notify(tr("Power error", "Ошибка питания"), r);
 }
 extern "C" int sceLncUtilGetAppId(const char *id);
 extern "C" int sceLncUtilKillApp(int app);

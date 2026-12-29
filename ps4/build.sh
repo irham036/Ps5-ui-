@@ -6,11 +6,11 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 B="$ROOT/ps4/build"; BIN="$T/bin/linux"
 TID=IFPS00001; CID=IV0000-${TID}_00-ITEMZFLOWPS50000; 
 # version from the release tag (2.15 or v2.15); the PS4 wants it written as 02.15
-APP_VERSION="${APP_VERSION:-2.25}"; APP_VERSION="${APP_VERSION#[vV]}"
+APP_VERSION="${APP_VERSION:-2.31}"; APP_VERSION="${APP_VERSION#[vV]}"
 [[ "$APP_VERSION" =~ ^([0-9]{1,2})\.([0-9]{1,2})$ ]] || { echo "Bad version '$APP_VERSION': use a tag like 2.15" >&2; exit 1; }
 VER=$(printf '%02d.%02d' "$((10#${BASH_REMATCH[1]}))" "$((10#${BASH_REMATCH[2]}))")
 # repository whose releases the app checks; GitHub Actions fills GITHUB_REPOSITORY itself
-UPDATE_REPO="${UPDATE_REPO:-${GITHUB_REPOSITORY:-}}"
+UPDATE_REPO="${UPDATE_REPO:-${GITHUB_REPOSITORY:-kiabi-design/Ps5-ui-}}"
 [[ "$UPDATE_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || UPDATE_REPO=""
 export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
 rm -rf "$B"; mkdir -p "$B"/{obj,sce_sys/about,sce_module,assets/fonts,assets/buttons,assets/trophies,assets/sounds,daemon,payload,Media}
@@ -28,7 +28,7 @@ clang --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -isysroot $T -i
   -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_TEMP_STORE=3 -c "$B/obj/sqlite-autoconf-3440200/sqlite3.c" -o "$B/obj/sqlite3.o"
 link() { out="$1"; shift; ld.lld -m elf_x86_64 -pie --script "$T/link.x" --eh-frame-hdr -L"$T/lib" "$@" "$T/lib/crt1.o" \
   -lc -lkernel -lc++ -lSceVideoOut -lSceSysmodule -lSceFreeType -lScePad -lSceUserService -lSceRtc -lSceSystemService -lSceLncUtil -lSceImeDialog -lSceCommonDialog -o "$out"; }
-link "$B/obj/app.elf" "$B/obj/main.o" "$B/obj/graphics.o" "$B/obj/sqlite3.o" -lSceHttp -lSceSsl -lSceNet -lSceAudioOut
+link "$B/obj/app.elf" "$B/obj/main.o" "$B/obj/graphics.o" "$B/obj/sqlite3.o" -lSceShellCoreUtil -lSceSystemStateMgr -lSceHttp -lSceSsl -lSceNet -lSceAudioOut
 link "$B/obj/daemon.elf" "$B/obj/daemon.o"
 # AutoRun payload: a plain ELF without libraries or relocations
 clang --target=x86_64-pc-freebsd12-elf -ffreestanding -fno-builtin -fno-stack-protector -fPIE -O2 -Wall -isystem $T/include \
@@ -54,6 +54,7 @@ sfo APP_VER Utf8 8 $VER;             sfo VERSION Utf8 8 $VER
 sfo CATEGORY Utf8 4 gde;              sfo CONTENT_ID Utf8 48 $CID
 sfo TITLE_ID Utf8 12 $TID;           sfo TITLE Utf8 128 "Orbita"
 sfo TITLE_08 Utf8 128 "Орбита"
+sfo TITLE_21 Utf8 128 "أوربيتا"
 "$BIN/create-gp4" -out pkg.gp4 --content-id=$CID --files "eboot.bin sce_sys/about/right.sprx sce_sys/param.sfo sce_sys/icon0.png sce_sys/icon0_08.png sce_module/libc.prx sce_module/libSceFios2.prx assets/fonts/default.ttf daemon/daemon.self payload/autostart.bin Media/jb.prx $(ls assets/buttons/*.png assets/trophies/*.png assets/sounds/*.pcm | tr '\n' ' ')"
 sed -i 's,<rootdir>,<rootdir><dir targ_name="daemon" /><dir targ_name="payload" /><dir targ_name="Media" />,;s,<dir targ_name="assets">,&<dir targ_name="buttons" /><dir targ_name="trophies" /><dir targ_name="sounds" />,' pkg.gp4
 "$BIN/PkgTool.Core" pkg_build pkg.gp4 .

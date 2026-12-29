@@ -12,6 +12,7 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include "i18n.h"
+#include "rtl.h"
 
 namespace ui {
 const int W = 1920, H = 1080;
@@ -93,16 +94,17 @@ static const Glyph &glyph(FT_Face f, int size, uint32_t ch) {
     }
     return cache[key] = g;
 }
-static uint32_t next(const std::string &s, size_t &p) { // one UTF-8 letter
-    unsigned char b = s[p++];
-    int extra = b >= 0xf0 ? 3 : b >= 0xe0 ? 2 : b >= 0xc0 ? 1 : 0;
-    uint32_t ch = extra ? b & (0x3f >> extra) : b;
-    while (extra-- && p < s.size()) ch = ch << 6 | (s[p++] & 0x3f);
-    return ch;
+// calls draw(letter) for every glyph of the line, from left to right
+template <class F> static void letters(const std::string &s, F draw) {
+    if (rtl::needed(s)) {
+        for (uint32_t ch : rtl::visual(s, g_lang == LANG_AR)) draw(ch);
+        return;
+    }
+    for (size_t p = 0; p < s.size();) draw(rtl::utf8(s, p));
 }
 static int text(uint32_t *fb, FT_Face f, int size, int x, int y, const std::string &s, uint32_t c, int a) {
-    for (size_t p = 0; p < s.size();) {
-        const Glyph &g = glyph(f, size, next(s, p));
+    letters(s, [&](uint32_t ch) {
+        const Glyph &g = glyph(f, size, ch);
         if (a > 0) { // clipped once per letter instead of once per pixel
             const int gx = x + g.left, gy = y - g.top;
             const int i0 = gx < 0 ? -gx : 0, i1 = gx + g.w > W ? W - gx : g.w;
@@ -119,12 +121,12 @@ static int text(uint32_t *fb, FT_Face f, int size, int x, int y, const std::stri
             }
         }
         x += g.advance;
-    }
+    });
     return x;
 }
 static int width(FT_Face f, int size, const std::string &s) {
     int x = 0;
-    for (size_t p = 0; p < s.size();) x += glyph(f, size, next(s, p)).advance;
+    letters(s, [&](uint32_t ch) { x += glyph(f, size, ch).advance; });
     return x;
 }
 static void centered(uint32_t *fb, FT_Face f, int size, int cx, int y, const std::string &s, uint32_t c, int a) {
@@ -203,12 +205,26 @@ static void roundButton(uint32_t *fb, int kind, int x, int y, bool on, const uin
             }
         }
 }
-static void panel(uint32_t *fb, FT_Face f, const std::vector<std::string> &rows, int sel, int left, int top) {
+// The colour of the cards under the game row. A menu lies over tiles and text, so the plain
+// background (under) is put back first: the same look, and nothing shows through the lines.
+static const uint32_t CARD = 0x000000;
+static const int CARD_ALPHA = 130;
+static void menuCard(uint32_t *fb, const uint32_t *under, int x, int y, int w, int h, int r) {
+    for (int j = 0; j < h; j++) {
+        if (y + j < 0 || y + j >= H) continue;
+        const int d = j < r ? r - j : j >= h - r ? j - (h - r - 1) : 0; // rows into a rounded corner
+        const int inset = d ? r - (int)sqrtf((float)(r * r - d * d)) : 0;
+        const int from = x + inset < 0 ? 0 : x + inset, to = x + w - inset > W ? W : x + w - inset;
+        if (to > from) memcpy(fb + (y + j) * W + from, under + (y + j) * W + from, (to - from) * 4);
+    }
+    rrect(fb, x, y, w, h, r, CARD, CARD_ALPHA);
+}
+static void panel(uint32_t *fb, FT_Face f, const uint32_t *under, const std::vector<std::string> &rows, int sel, int left, int top) {
     int w = 520;
     for (auto &row : rows)
         if (width(f, 32, row) + 110 > w) w = width(f, 32, row) + 110;
     if (left + w > W - 60) left = W - 60 - w;
-    rrect(fb, left, top, w, 80 + 70 * (int)rows.size(), 32, 0x10162a, 245);
+    menuCard(fb, under, left, top, w, 80 + 70 * (int)rows.size(), 32);
     for (int i = 0; i < (int)rows.size(); i++) {
         if (i == sel) rrect(fb, left + 24, top + 32 + i * 70, w - 48, 62, 20, 0xffffff, 60);
         text(fb, f, 32, left + 48, top + 75 + i * 70, rows[i], 0xffffff, 255);

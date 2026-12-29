@@ -46,6 +46,14 @@ static bool jailbreak() {
     int (*jb)() = (int (*)())sym("/app0/Media/jb.prx", "jailbreak_me");
     return jb && jb() == 0;
 }
+// The system may answer a homebrew app with English instead of the console's language, so after the
+// jailbreak the setting itself is read (SYSTEM_language in the registry).
+static void consoleLanguage() {
+    int (*get)(uint32_t, int32_t *) =
+        (int (*)(uint32_t, int32_t *))sym("/system/common/lib/libSceRegMgr.sprx", "sceRegMgrGetInt");
+    int32_t lang = -1;
+    if (get && get(0x02020000, &lang) == 0 && lang >= 0 && lang < 64) g_consoleLanguage = lang, setLanguage(lang);
+}
 static void lncReady() {
     static bool ready = false;
     if (!ready) sceLncUtilInitialize(), ready = true;

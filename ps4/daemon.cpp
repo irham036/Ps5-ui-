@@ -32,6 +32,7 @@ static bool openTitles(std::set<std::string> &out) {
 int main() {
     initLanguage();
     if (jailbreak()) {
+        consoleLanguage();
         sceSystemServiceRegisterDaemon();
         sceUserServiceInitialize(0);
         scePadInit();
