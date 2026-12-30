@@ -16,7 +16,7 @@ A PS5-style home screen for jailbroken PlayStation 4 consoles. It launches games
 - **Title management:** information, rename, close, delete.
 - **Personalisation:** a theme made from your screenshots, interface sounds.
 - **System:** open Orbita with the PS button, autostart after boot, rest mode, power off, update check.
-- **Languages:** English and Russian.
+- **Languages:** English, Russian, Brazilian Portuguese, Arabic and Indonesian.
 
 ## Screenshots
 
